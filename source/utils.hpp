@@ -15,6 +15,7 @@
  *  Licensed under GPLv2
  *  Copyright (c) 2023-2026 ppkantorski
  ********************************************************************************/
+// Modificado por OH! QUÉ BACÁN (OQB), diciembre de 2026: diseño propio. Ver README.md
 
 #pragma once
 #include <ultra.hpp>
@@ -1192,15 +1193,15 @@ std::tuple<Result, std::string, std::string, bool, bool> getOverlayInfo(const st
 }
 
 void addHeader(auto& list, const std::string& headerText) {
-    list->addItem(new tsl::elm::CategoryHeader(headerText));
+    list->addItem(new oqb::CategoryHeader(headerText));
 }
 
 void addBasicListItem(auto& list, const std::string& itemText, bool isMini = false) {
-    list->addItem(new tsl::elm::ListItem(itemText, "", isMini));
+    list->addItem(new oqb::ListItem(itemText, "", isMini));
 }
 
 void addDummyListItem(auto& list, s32 index = -1) {
-    list->addItem(new tsl::elm::DummyListItem(), 0, index);
+    list->addItem(new oqb::DummyListItem(), 0, index);
 }
 
 void addSelectionIsEmptyDrawer(auto& list) {
@@ -1211,8 +1212,8 @@ void addSelectionIsEmptyDrawer(auto& list) {
         renderer->drawString("\uE150", false, iconX, 324, 90, tsl::defaultTextColor);
 
         // Text
-        const size_t textX = (448 - renderer->getTextDimensions(SELECTION_IS_EMPTY, false, 25).first) / 2;
-        renderer->drawString(SELECTION_IS_EMPTY, false, textX, 410, 25, tsl::defaultTextColor);
+        const int textX = (448 - static_cast<int>(oqb::anchoTexto(SELECTION_IS_EMPTY, 24))) / 2;
+        oqb::escribe(renderer, SELECTION_IS_EMPTY, textX, 410, 24, tsl::defaultTextColor);
     });
     list->addItem(warning);
 }
@@ -1410,7 +1411,7 @@ static bool buildTableDrawerLines(
                 outSection.push_back(secLine);
                 outInfo.push_back(infoLine);
 
-                lineInfoWidth = tsl::gfx::calculateStringWidth(infoLine, fontSize, false);
+                lineInfoWidth = oqb::anchoTexto(infoLine, fontSize);
 
                 xPos = 0;
                 if (alignment == LEFT_STR) {
@@ -1633,7 +1634,7 @@ void drawTable(
         + endGap
     );
 
-    list->addItem(new tsl::elm::TableDrawer(
+    list->addItem(new oqb::TableDrawer(
         [=,
          cacheExpSec  = std::move(cacheExpSec),
          cacheExpInfo = std::move(cacheExpInfo),
@@ -1664,7 +1665,6 @@ void drawTable(
             // Convert to renderer colors once per frame
             const auto secColor = (secRaw);
             const auto infoColor = (infoRaw);
-            const auto dividerColor = (tsl::textSeparatorColor);
             
             const size_t count = cacheExpSec.size();
             const s32 baseX = (useHeaderIndent) ? x+12+5: x + 12 +1;
@@ -1710,14 +1710,14 @@ void drawTable(
                 for (size_t i = firstVis; i < count; ++i) {
                     const s32 yPos = y + cacheYOff[i];
                     if (yPos >= kClipBottom) break;
-                    renderer->drawStringWithColoredSections(cacheExpSec[i], false, tsl::s_dividerSpecialChars, baseX, yPos, 16, secColor, dividerColor);
+                    oqb::escribe(renderer, cacheExpSec[i], baseX, yPos, 16, secColor);
                     // When useHeaderIndent, right-align the info value to the same
                     // anchor as CategoryHeader::draw (getX()+2+getWidth()-valueWidth-5).
                     // Lambda x=getX()+4, w=getWidth()+4, so that anchor is x+w-valueWidth-11.
                     const s32 infoX = useHeaderIndent
-                        ? (x + w - renderer->getTextDimensions(cacheExpInfo[i], false, 16).first - 11)
+                        ? (x + w - oqb::anchoTexto(cacheExpInfo[i], 16) - 11)
                         : (x + cacheXOff[i]);
-                    renderer->drawStringWithColoredSections(cacheExpInfo[i], false, tsl::s_dividerSpecialChars, infoX, yPos, 16, infoColor, dividerColor);
+                    oqb::escribe(renderer, cacheExpInfo[i], infoX, yPos, 16, infoColor);
                 }
             } else {
                 // Different colors path
@@ -1726,17 +1726,14 @@ void drawTable(
                 for (size_t i = firstVis; i < count; ++i) {
                     const s32 yPos = y + cacheYOff[i];
                     if (yPos >= kClipBottom) break;
-                    renderer->drawStringWithColoredSections(cacheExpSec[i], false, tsl::s_dividerSpecialChars, baseX, yPos, 16, secColor, dividerColor);
+                    oqb::escribe(renderer, cacheExpSec[i], baseX, yPos, 16, secColor);
                     // When useHeaderIndent, right-align the info value to the same
                     // anchor as CategoryHeader::draw (getX()+2+getWidth()-valueWidth-5).
                     // Lambda x=getX()+4, w=getWidth()+4, so that anchor is x+w-valueWidth-11.
                     const s32 infoX = useHeaderIndent
-                        ? (x + w - renderer->getTextDimensions(cacheExpInfo[i], false, 16).first - 11)
+                        ? (x + w - oqb::anchoTexto(cacheExpInfo[i], 16) - 11)
                         : (x + cacheXOff[i]);
-                    renderer->drawStringWithHighlight(
-                        cacheExpInfo[i], false, infoX, yPos, 16,
-                        infoColor, hiliteColor
-                    );
+                    oqb::escribe(renderer, cacheExpInfo[i], infoX, yPos, 16, infoColor, &hiliteColor);
                 }
             }
         },
@@ -1804,7 +1801,7 @@ void addHelpInfo(tsl::elm::List* list) {
 
     size_t maxInfoWidth = 0;
     for (const auto& s : infoLines)
-        maxInfoWidth = std::max(maxInfoWidth, static_cast<size_t>(tsl::gfx::calculateStringWidth(s, 16, false)));
+        maxInfoWidth = std::max(maxInfoWidth, static_cast<size_t>(oqb::anchoTexto(s, 16)));
 
     std::vector<std::vector<std::string>> dummyTableData;
     drawTable(list, dummyTableData, sectionLines, infoLines,
@@ -1852,7 +1849,7 @@ void addPackageInfo(tsl::elm::List* list, const PackageHeader& packageHeader, co
     static const std::string kNoWrap = "none";
     const std::string about = getTranslated(packageHeader.about);
     const std::string credits = getTranslated(packageHeader.credits);
-    tsl::elm::addInfoTable(list, {
+    oqb::addInfoTable(list, {
         { _TITLE,        packageHeader.title,   kNoWrap },
         { _VERSION,      packageHeader.version, kNoWrap },
         { creatorHeader, packageHeader.creator, WORD_STR },

@@ -1,3 +1,38 @@
+# Ultrahand OQB
+
+Versión de **OH! QUÉ BACÁN (OQB!)** de [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay) 2.6.5, de **ppkantorski**. Todo el crédito del original es suyo. Este fork no es oficial: si algo falla aquí, avisa en este repositorio y no en el del autor.
+
+![Pantallas de Ultrahand OQB](.pics/oqb.png)
+
+## Qué cambia
+
+- Diseño nuevo en todas las páginas, con textos más grandes y la descripción de cada overlay debajo de su nombre.
+- Tarjeta del juego abierto con CPU, GPU y RAM. Sin juego: espacio en la SD, memoria libre y Wi-Fi.
+- Pestaña **Controles**: brillo, volumen, modo avión, reposo, reiniciar y apagar. Si instalas paquetes, la pestaña pasa a ser **Paquetes**, con Controles al final.
+- El cursor empieza en el último overlay que usaste.
+- 10 temas de color. El predeterminado es Miami.
+
+No cambia nada de los sysmodules ni de [libultrahand](https://github.com/ppkantorski/libultrahand).
+
+## Instalar
+
+Necesitas tener Ultrahand instalado. Copia en la SD, reemplazando lo que haya:
+
+- `ovlmenu.ovl` en `/switch/.overlays/`
+- la carpeta `themes` en `/config/ultrahand/`
+
+## Compilar
+
+Con Docker abierto: `git clone --recursive`, y luego `herramientas/compilar.sh`.
+
+## Licencia
+
+GPLv2, igual que el original ([LICENSE](LICENSE), [SUB_LICENSE](SUB_LICENSE)). Letras Instrument Sans y JetBrains Mono con licencia SIL OFL 1.1 ([herramientas/fuentes](herramientas/fuentes)).
+
+---
+
+*Lo que sigue es la presentación del proyecto original.*
+
 # ☆ Ultrahand Overlay (HOS 16.0.0+)
 
 [![platform](https://img.shields.io/badge/platform-Switch-898c8c?logo=C++.svg)](https://gbatemp.net/forums/nintendo-switch.283/?prefix_id=44)

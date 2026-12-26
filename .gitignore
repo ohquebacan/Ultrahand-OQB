@@ -1,0 +1,8 @@
+build/
+out/
+*.elf
+*.nacp
+*.ovl
+sdout.zip
+__pycache__/
+.DS_Store
