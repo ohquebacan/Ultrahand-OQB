@@ -40,6 +40,7 @@ inline constexpr int kListaY = kCabecera + kPestanas, kPieY = kAlto - kPie;
 inline constexpr int kX0 = 14, kX1 = kAncho - 14;         // márgenes del contenido
 inline constexpr int kFila = 68, kSeccion = 44;          // Overlays y Paquetes
 inline constexpr int kFilaPagina = 56, kFilaMini = 48, kDeslizador = 78;  // Ajustes, Opciones y paquetes
+inline constexpr int kDeslizadorLinea = 100, kFilaTabla = 26;   // con una línea que lo explica; una fila de datos
 inline constexpr int kDerecha0 = 417;                    // donde acaba lo que va a la derecha
 inline constexpr int kTarjeta = 100;                         // tarjeta del juego abierto
 
@@ -198,6 +199,22 @@ public:
         }();
         for (int k = 0; k < 256; ++k) if (m[k]) l.pixel(x + (k & 15), cy - 8 + (k >> 4), c, m[k]);
     }
+    void chincheta(int x, int cy, Tono c) {                   // fijado en el juego abierto: 16 x 16
+        static const auto m = [] {
+            std::array<uint8_t, 256> r{};
+            for (int k = 0; k < 256; ++k) {
+                int n = 0;
+                for (int s = 0; s < 16; ++s) {
+                    const float u = std::fabs((k & 15) + ((s & 3) + .5f) * .25f - 8), v = (k >> 4) + ((s >> 2) + .5f) * .25f;
+                    n += (v >= .5f && v < 2.8f && u < 4.6f) || (v >= 2.8f && v < 7 && u < 3) ||
+                         (v >= 7 && v < 10 && u < 3 + (v - 7) * .95f) || (v >= 10 && v < 15.6f && u < 1);
+                }
+                r[k] = uint8_t((n * 15 + 8) / 16);
+            }
+            return r;
+        }();
+        for (int k = 0; k < 256; ++k) if (m[k]) l.pixel(x + (k & 15), cy - 8 + (k >> 4), c, m[k]);
+    }
     void flecha(int x, int cy, char d, Tono c) {              // triángulo de 10 x 8
         for (int i = 0; i < 5; ++i) {
             if (d == kAbajo)          l.rect(x + i, cy - 4 + i * 2, 10 - 2 * i, 2, c);
@@ -266,10 +283,10 @@ public:
         l.rect(kX0 + dx, y + dy, 5, h, p.acento);
     }
 
-    // Un overlay o paquete: nombre (con estrella si es favorito) y descripción debajo; a la
-    // derecha su versión y, si tiene, el atajo.
+    // Un overlay o paquete: nombre (con chincheta si está fijado en el juego abierto y estrella
+    // si es favorito) y descripción debajo; a la derecha su versión y, si tiene, el atajo.
     void fila(int y, const std::string& nombre, const std::string& desc, const std::string& version, const std::string& atajo,
-              bool favorita, bool sel, bool apagada, float seg = 0, int dx = 0, int dy = 0) {
+              bool favorita, bool sel, bool apagada, float seg = 0, int dx = 0, int dy = 0, bool fijada = false) {
         if (sel) seleccion(y, kFila, dx, dy);
         float d = kDerecha0;
         if (!version.empty()) {
@@ -277,16 +294,12 @@ public:
             corre(Letra::Mono, 17, d - w, y + 34, version, p.gris, 140, seg);
             d -= w + 12;
         }
-        if (!atajo.empty()) {
-            const int w = int(std::round(anchoAtajo(atajo))) + 22;
-            d -= w;
-            redondo(int(d), y + 19, w, 30, 15, p.linea);
-            pintaAtajo(d + 11, y + 34, atajo);
-            d -= 12;
-        }
-        const float cy = desc.empty() ? y + 34 : y + 22.f, maximo = d - 31 - (favorita ? 24 : 0);
+        if (!atajo.empty()) d = pastilla(d, y, atajo);
+        const float cy = desc.empty() ? y + 34 : y + 22.f, maximo = d - 31 - 24 * (favorita + fijada);
         corre(Letra::Media, 24, 31, cy, nombre, sel ? p.selTexto : apagada ? p.gris : p.texto, maximo, seg);
-        if (favorita) estrella(int(31 + std::min(mide(Letra::Media, 24, nombre), maximo)) + 8, int(cy), p.acento);
+        int marca = favorita || fijada ? int(31 + std::min(mide(Letra::Media, 24, nombre), maximo)) + 8 : 0;
+        if (fijada) { chincheta(marca, int(cy), p.acento); marca += 24; }
+        if (favorita) estrella(marca, int(cy), p.acento);
         if (!desc.empty()) corre(Letra::Media, 18, 31, y + 49.f, desc, p.gris, d - 31, seg);
     }
 
@@ -304,6 +317,28 @@ public:
         }
         corre(Letra::Media, px, 31, cy, nombre, cn, maximo, seg);
     }
+    // Fila de Ajustes con su explicación debajo (kFila px de alto); a la derecha su valor o su atajo
+    void filaExplicada(int y, const std::string& nombre, Tono cn, const std::string& linea, const std::string& valor, Tono cv,
+                       const std::string& atajo, float seg, float fin = kDerecha0) {
+        if (!atajo.empty()) fin = pastilla(fin, y, atajo);
+        else if (!valor.empty()) {
+            const float w = std::min(mide(Letra::Media, 21, valor), std::max(150.f, fin - 45 - mide(Letra::Media, 23, nombre)));
+            corre(Letra::Media, 21, fin - w, y + 34, valor, cv, w + .5f, seg);
+            fin -= w + 14;
+        }
+        corre(Letra::Media, 23, 31, y + 22, nombre, cn, fin - 31, seg);
+        corre(Letra::Media, 18, 31, y + 49, linea, p.gris, fin - 31, seg);
+    }
+    // Tarjeta de datos: nombre y valor, una fila cada uno; ocupa altoTabla(n)
+    static constexpr int altoTabla(int n) { return n * kFilaTabla + 32; }
+    void tabla(int y, const std::vector<Dato>& filas, float seg = 0) {
+        redondo(24, y + 4, 400, int(filas.size()) * kFilaTabla + 20, 14, p.panel);
+        for (size_t i = 0; i < filas.size(); ++i) {
+            const int cy = y + 27 + int(i) * kFilaTabla;
+            corre(Letra::Media, 17, 40, cy, filas[i].nombre, p.gris, 138, seg);
+            corre(Letra::Media, 17, 184, cy, filas[i].valor, p.texto, 226, seg);
+        }
+    }
     static constexpr int kInterruptor = 44;
     void interruptor(int x, int cy, float v, bool bloqueado) {   // v: 0 apagado, 1 encendido
         redondo(x, cy - 12, kInterruptor, 24, 12, bloqueado ? p.vacio : mezcla(p.vacio, p.acento2, v));
@@ -316,7 +351,8 @@ public:
         else       redondo(x + 2, cy - 9, 18, 18, 9, detras);
     }
     struct Barra { int x, w, cy; float v; int pasos; bool abierta; };   // v: 0 a 1; pasos: marcas (0, ninguna)
-    void deslizador(int y, const std::string& nombre, const std::string& valor, const Barra& b, bool sel) {
+    void deslizador(int y, const std::string& nombre, const std::string& valor, const Barra& b, bool sel, const std::string& linea = {}) {
+        if (!linea.empty()) texto(Letra::Media, 18, 31, y + 50, linea, p.gris, 386);
         if (!nombre.empty()) {
             const float w = std::min(mide(Letra::Media, 21, valor), 200.f);
             texto(Letra::Media, 21, kDerecha0 - w, y + 25, valor, sel ? p.selTexto : p.acento, 200);
@@ -413,6 +449,14 @@ private:
             x += ancho(t, px, cp, sig) + junta;
         }
         return x - x0;
+    }
+    // Un atajo, acabado en d, en una fila de kFila px; devuelve dónde acaba el sitio que queda
+    float pastilla(float d, int y, const std::string& atajo) {
+        const int w = int(std::round(anchoAtajo(atajo))) + 22;
+        d -= w;
+        redondo(int(d), y + 19, w, 30, 15, p.linea);
+        pintaAtajo(d + 11, y + 34, atajo);
+        return d - 12;
     }
     float anchoAtajo(const std::string& s) {
         float w = 0;

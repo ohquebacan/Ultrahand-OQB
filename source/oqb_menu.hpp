@@ -60,17 +60,28 @@ struct Datos {
         if (tarjeta) leeTarjeta();
     }
     void olvida() { m_leido = 0; }
+
+    // El juego abierto (0, ninguno); con miraJuego, también su nombre, en «juego»
+    static u64 idJuego() {
+        u64 pid = 0, id = 0;
+        return R_SUCCEEDED(pmdmntGetApplicationProcessId(&pid)) && R_SUCCEEDED(pmdmntGetProgramId(&id, pid)) ? id : 0;
+    }
+    u64 miraJuego() {
+        const u64 id = idJuego();
+        hayJuego = id != 0;
+        if (hayJuego) {
+            if (id != m_titulo) { m_titulo = id; juego = nombreDe(id); }
+            if (juego.empty()) juego = tx().juegoAbierto;
+        }
+        return id;
+    }
 private:
     u64 m_leido = 0, m_titulo = 0;
     std::string m_sd;                       // una vez por apertura: en tarjetas grandes puede tardar
 
     void leeTarjeta() {
         const auto& t = tx();
-        u64 pid = 0, id = 0;
-        hayJuego = R_SUCCEEDED(pmdmntGetApplicationProcessId(&pid)) && R_SUCCEEDED(pmdmntGetProgramId(&id, pid)) && id;
-        if (hayJuego) {
-            if (id != m_titulo) { m_titulo = id; juego = nombreDe(id); }
-            if (juego.empty()) juego = t.juegoAbierto;
+        if (miraJuego()) {
             datos = { Dato{ "CPU", "-" }, Dato{ "GPU", "-" }, Dato{ "RAM", "-" } };
             if (R_SUCCEEDED(clkrstInitialize())) {
                 static constexpr PcvModuleId M[] = { PcvModuleId_CpuBus, PcvModuleId_GPU, PcvModuleId_EMC };
@@ -146,29 +157,17 @@ private:
     }
 };
 
-// "ZL+ZR+DDOWN" -> "ZL + ZR + ▼"
-inline std::string atajo(const std::string& combo) {
-    std::string r, t;
-    const auto fin = [&] {
-        if (t.empty()) return;
-        if (!r.empty()) r += " + ";
-        if (t == "DUP") r += kArriba;
-        else if (t == "DDOWN") r += kAbajo;
-        else if (t == "DLEFT") r += kIzquierda;
-        else if (t == "DRIGHT") r += kDerecha;
-        else if (t == "PLUS") r += "(+)";
-        else if (t == "MINUS") r += "(-)";
-        else r += t;
-        t.clear();
-    };
-    for (char c : combo) {
-        if (c == '+') fin();
-        else if (c >= 'a' && c <= 'z') t += char(c - 32);
-        else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) t += c;
-    }
-    fin();
-    return r;
+// ---- Overlays fijados en un juego ----------------------------------------------------------
+// En overlays.ini, en la sección de cada overlay, una clave por juego: "oqb_juego_<id>=true".
+// Así se van con el overlay si se elimina, y el Ultrahand original las ignora.
+inline const std::string FIJADO = "oqb_juego_";
+inline std::string claveJuego(u64 id) {
+    char f[17];
+    snprintf(f, sizeof(f), "%016llX", static_cast<unsigned long long>(id));
+    return FIJADO + f;
 }
+// La lista se arma antes de que se abra el menú, quizá con otro juego: al mostrarse se revisa
+inline bool recienAbierto = false;
 
 // ---- Elementos de la lista ---------------------------------------------------------------
 class Hueco : public tsl::elm::Element {
@@ -200,7 +199,7 @@ private:
 class Fila : public tsl::elm::ListItem {
 public:
     bool muda = false;                      // sin sonido al pulsar A
-    bool esOverlay = false, favorita = false;
+    bool esOverlay = false, favorita = false, fijada = false;
     size_t indice = 0;                      // su puesto en la página
     std::string clave, nombre, desc, combo;
 
@@ -222,7 +221,7 @@ public:
         Dibujo d(l, paleta());
         // El valor es la versión; en la fila de Ocultos es un símbolo, que no se muestra
         d.fila(getY(), nombre, desc, m_value == ult::DROPDOWN_SYMBOL ? "" : m_value, combo, favorita, sel, isLocked,
-               m_focused ? (ult::nowNs() - timeIn_ns) * 1e-9f : 0, x, y);
+               m_focused ? (ult::nowNs() - timeIn_ns) * 1e-9f : 0, x, y, fijada);
     }
     bool onClick(u64 keys) override {
         if (muda && !isLocked) return Element::onClick(keys);

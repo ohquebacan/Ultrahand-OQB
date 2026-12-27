@@ -300,6 +300,15 @@ static bool hasInstalledPackages() {
     return !packageFolders().empty();
 }
 
+// Vuelve a leer los ajustes (la librería pone el idioma de lang/) y deja el español de esta versión
+static void releeAjustes() {
+    tsl::impl::parseOverlaySettings();
+    oqb::ponIdioma(parseValueFromIniSection(ULTRAHAND_CONFIG_INI_PATH, ULTRAHAND_PROJECT_NAME, DEFAULT_LANG_STR));
+}
+
+// Dice que el idioma ya se eligió (a mano, o el de la consola la primera vez): no se vuelve a cambiar
+static const std::string IDIOMA_ELEGIDO = "oqb_idioma";
+
 // The package whose lang/<language>.json is in the translation cache (empty: none)
 static std::string translatedPackagePath;
 static std::string packageLangCode;   // Ultrahand's language (read once; cleared when it changes)
@@ -1108,6 +1117,19 @@ private:
 // Forward declaration of the MainMenu class.
 class MainMenu;
 
+// Language names and their codes (lang/<code>.json), in menu order.
+static const std::string* const defaultLanguagesRepresentation[14] = {
+    &ENGLISH, &SPANISH, &FRENCH, &GERMAN, &JAPANESE, &KOREAN, &ITALIAN,
+    &DUTCH, &PORTUGUESE, &RUSSIAN, &UKRAINIAN, &POLISH,
+    &SIMPLIFIED_CHINESE, &TRADITIONAL_CHINESE
+};
+static constexpr const char* defaultLanguages[14] = {"en", "es", "fr", "de", "ja", "ko", "it", "nl", "pt", "ru", "uk", "pl", "zh-cn", "zh-tw"};
+static const std::string& nombreIdioma(const std::string& codigo) {
+    for (size_t i = 0; i < std::size(defaultLanguages); ++i)
+        if (codigo == defaultLanguages[i]) return *defaultLanguagesRepresentation[i];
+    return codigo;
+}
+
 class UltrahandSettingsMenu : public tsl::Gui {
 private:
     std::string entryName, entryMode, overlayName, dropdownSelection, settingsIniPath;
@@ -1135,10 +1157,30 @@ private:
     };
     u8 m_holdAction = kHoldExitOverlaySystem;
 
+    // "4 GB LPDDR4X 4266 Mbps" -> "4 GB" y "LPDDR4X 4266 Mbps"
+    static std::pair<std::string, std::string> partesMemoria() {
+        const size_t i = memorySize.find("GB");
+        if (i == std::string::npos) return { UNAVAILABLE_SELECTION, UNAVAILABLE_SELECTION };
+        return { memorySize.substr(0, i + 2), memorySize.size() > i + 3 ? memorySize.substr(i + 3) : UNAVAILABLE_SELECTION };
+    }
+    static std::string espacioLibre(bool sd) {
+        FsFileSystem fs;
+        if (R_FAILED(sd ? fsOpenContentStorageFileSystem(&fs, FsContentStorageId_SdCard) : fsOpenBisFileSystem(&fs, FsBisPartitionId_User, "")))
+            return UNAVAILABLE_SELECTION;
+        s64 libre = 0;
+        const Result rc = fsFsGetFreeSpace(&fs, "/", &libre);
+        fsFsClose(&fs);
+        if (R_FAILED(rc)) return UNAVAILABLE_SELECTION;
+        char f[24];
+        snprintf(f, sizeof(f), "%.1f GB", libre / 1073741824.0);
+        return f;
+    }
+
     // Adds a hold-to-execute item that runs `action` once the hold completes
     [[gnu::noinline]]
-    void addHoldItem(tsl::elm::List* list, const std::string& title, u8 action, bool isMini = true) {
-        auto* item = new oqb::ListItem(title, "", isMini);
+    void addHoldItem(tsl::elm::List* list, const std::string& title, u8 action, const char* clave) {
+        auto* item = new oqb::ListItem(title);
+        item->explica = oqb::linea(clave);
         item->enableTouchHolding();
         item->setValue(HOLD_A_SYMBOL, true);
         item->setClickListener([this, item, action](uint64_t keys) {
@@ -1292,8 +1334,8 @@ private:
         }
     }
 
-    // UI settings' Sounds and Wallpaper rows: the value in the off text colour while off (the dots),
-    // and Wallpaper's under the frosted glass too. Decided as it's drawn: Frosted Glass can be
+    // UI settings' Sounds and Wallpaper rows: Wallpaper's value in the off text colour while under the
+    // frosted glass. Decided as it's drawn: Frosted Glass can be
     // switched on its own page while this one waits below, and nothing rebuilds it on the way back.
     // Only a change sets the colour.
     class OffValueListItem : public oqb::ListItem {
@@ -1301,7 +1343,7 @@ private:
         OffValueListItem(const std::string& title, bool offUnderGlass)
             : oqb::ListItem(title), m_offUnderGlass(offUnderGlass) {}
         void draw(tsl::gfx::Renderer* renderer) override {
-            const bool off = (m_offUnderGlass && useFrostedGlass) || this->getValue() == OPTION_SYMBOL;
+            const bool off = m_offUnderGlass && useFrostedGlass;
             if (off != m_off || !m_set) {
                 m_off = off;
                 m_set = true;
@@ -1319,6 +1361,8 @@ private:
         auto* listItem = (wallpaper || !strcmp(targetMenuStr, "soundsMenu")) ? new OffValueListItem(title, wallpaper)
                                                                             : new oqb::ListItem(title);
         listItem->setValue(value);
+        listItem->explica = oqb::linea(targetMenuStr);
+        listItem->esAtajo = targetMenuStr == KEY_COMBO_STR;
         listItem->setClickListener([listItem, targetMenu = std::string(targetMenuStr)](uint64_t keys) {
             if (runningInterpreter.load(acquire))
                 return false;
@@ -1403,6 +1447,7 @@ private:
         auto* toggleListItem = isHaptics
             ? new HapticsToggleListItem(title, state, isTouchHaptics)
             : new oqb::ToggleListItem(title, invertLogic ? !state : state, ON, OFF, isMini);
+        toggleListItem->explica = oqb::linea(iniKeyStr);
         toggleListItem->setStateChangedListener([&state, iniKey = std::string(iniKeyStr), invertLogic, useReloadMenu, useReloadMenu2, listItem = toggleListItem, firstState = std::optional<bool>()](bool newState) mutable {
             tsl::Overlay::get()->getCurrentGui()->requestFocus(listItem, tsl::FocusDirection::None);
             
@@ -1801,7 +1846,10 @@ public:
             }
             
             addListItem(list, KEY_COMBO, keyCombo, KEY_COMBO_STR.c_str());
-            addListItem(list, LANGUAGE, defaultLang, "languageMenu");
+            {
+                auto* idioma = addListItem(list, LANGUAGE, nombreIdioma(defaultLang), "languageMenu");
+                if (!oqb::enEspanol || !oqb::consolaEnEspanol()) static_cast<oqb::ListItem*>(idioma)->explica = oqb::linea("otroIdioma");
+            }
             addListItem(list, NOTIFICATIONS, DROPDOWN_SYMBOL, "notificationsMenu");
             addListItem(list, SYSTEM, DROPDOWN_SYMBOL, "systemMenu");
             addListItem(list, oqb::tx().acerca, DROPDOWN_SYMBOL, "softwareUpdateMenu");
@@ -1825,13 +1873,6 @@ public:
             trim(defaultCombo);
             handleSelection(list, defaultCombos, defaultCombo, KEY_COMBO_STR, KEY_COMBO_STR);
         } else if (dropdownSelection == "languageMenu") {
-            // Language names and their codes (lang/<code>.json), in menu order.
-            static const std::string* const defaultLanguagesRepresentation[14] = {
-                &ENGLISH, &SPANISH, &FRENCH, &GERMAN, &JAPANESE, &KOREAN, &ITALIAN,
-                &DUTCH, &PORTUGUESE, &RUSSIAN, &UKRAINIAN, &POLISH,
-                &SIMPLIFIED_CHINESE, &TRADITIONAL_CHINESE
-            };
-            static constexpr const char* defaultLanguages[14] = {"en", "es", "fr", "de", "ja", "ko", "it", "nl", "pt", "ru", "uk", "pl", "zh-cn", "zh-tw"};
             addHeader(list, LANGUAGE);
             const std::string defaulLang = parseValueFromIniSection(ULTRAHAND_CONFIG_INI_PATH, ULTRAHAND_PROJECT_NAME, DEFAULT_LANG_STR);
             size_t index = 0;
@@ -1841,7 +1882,7 @@ public:
                 const std::string defaultLangMode = langCode;
                 langFile = LANG_PATH + defaultLangMode + ".json";
                 const bool haveLangFile = isFile(langFile);   // (once: the click listener needs it too)
-                if (defaultLangMode != "en" && !haveLangFile)  {index++; continue;}
+                if (defaultLangMode != "en" && defaultLangMode != "es" && !haveLangFile)  {index++; continue;}   // el español va dentro
 
                 tsl::elm::ListItem* listItem = new oqb::ListItem(*defaultLanguagesRepresentation[index]);
                 listItem->setRadioLabelSelector();
@@ -1871,21 +1912,23 @@ public:
                     if (triggerClick && tsl::elm::s_currentScrollVelocity <= 1.0f && tsl::elm::s_currentScrollVelocity >= -1.0f) {
                         triggerClick = false;
                         setUltrahandConfig(DEFAULT_LANG_STR, defaultLangMode);
+                        setUltrahandConfig(IDIOMA_ELEGIDO, TRUE_STR);
                         unloadPackageTranslations();   // a package's: read again in the new language
                         packageLangCode.clear();
                         rootTranslations.clear();
                         overlayTranslations.clear();
                         listTranslationsRead = false;
                         reloadMenu = reloadMenu2 = true;
-                        parseLanguage(langFile);
-                        if (skipLang && defaultLangMode == "en") reinitializeLangVars();
+                        if (skipLang) reinitializeLangVars();
+                        else parseLanguage(langFile);
+                        oqb::ponIdioma(defaultLangMode);
                         // Keep the scroll position across the swapTo below (keyed on the item's
                         // name in the new language, which the rebuilt list jumps to)
                         tsl::elm::setJumpOffsetHint(*label, tsl::elm::s_lastListOffset);
                         if (lastSelectedListItem)
                             lastSelectedListItem->setValue(lastSelectedListItemFooter);
                         if (selectedListItem)
-                            selectedListItem->setValue(defaultLangMode);
+                            selectedListItem->setValue(nombreIdioma(defaultLangMode));
                         listItem->setValue(defaultLangMode + " " + CHECKMARK_SYMBOL);
 
                         lastSelectedListItem = listItem;
@@ -1966,77 +2009,28 @@ public:
             }
         } else if (dropdownSelection == "systemMenu") {
             
-            // Version info formatting - stack allocated, optimal size
-            char versionString[32];
-            snprintf(versionString, sizeof(versionString), "HOS %sAMS %s", 
-                     hosVersion, amsVersion);
-            
             addHeader(list, DEVICE_INFO);
-            
+            const auto& t = oqb::tx();
             SetSysProductModel model = SetSysProductModel_Invalid;
             setsysGetProductModel(&model);
-            
-            // Switch is optimal for enum - generates jump table on ARMv8-A
-            const char* modelRev;
+            const char* modelo;
             switch (model) {
-                case SetSysProductModel_Iowa: modelRev = "IowaTegra X1+ (Mariko)"; break;
-                case SetSysProductModel_Hoag: modelRev = "HoagTegra X1+ (Mariko)"; break;
-                case SetSysProductModel_Calcio: modelRev = "CalcioTegra X1+ (Mariko)"; break;
-                case SetSysProductModel_Aula: modelRev = "AulaTegra X1+ (Mariko)"; break;
-                case SetSysProductModel_Nx: modelRev = "IcosaTegra X1 (Erista)"; break;
-                case SetSysProductModel_Copper: modelRev = "CopperTegra X1 (Erista)"; break;
-                default: modelRev = UNAVAILABLE_SELECTION.c_str(); break;
+                case SetSysProductModel_Iowa:   modelo = "V2 (Mariko)"; break;
+                case SetSysProductModel_Hoag:   modelo = "Lite (Mariko)"; break;
+                case SetSysProductModel_Calcio: modelo = "Calcio (Mariko)"; break;
+                case SetSysProductModel_Aula:   modelo = "OLED (Mariko)"; break;
+                case SetSysProductModel_Nx:     modelo = "V1 (Erista)"; break;
+                case SetSysProductModel_Copper: modelo = "Copper (Erista)"; break;
+                default: modelo = UNAVAILABLE_SELECTION.c_str(); break;
             }
-            
-            // Pre-allocate and reuse tableData - avoid repeated allocations
-            std::vector<std::vector<std::string>> tableData;
-            tableData.reserve(7); // Max size needed is 7 rows
-            
-            // hekate's version as read at start-up (unpackDeviceInfo; "unavailable" if none)
-            tableData = {
-                {FIRMWARE, versionString},
-                {"└ hekate", hekateVersion},
-                {LOCAL_IP, getLocalIpAddress()}
-            };
-            addTable(list, tableData, "", 164, 20, 28, 4);
-            
-            // Hardware and storage info - clear() is cheap, reuses capacity
-            tableData.clear();
-            tableData = {
-                {HARDWARE, modelRev},
-                {MEMORY, memorySize},
-                {"└ " + VENDOR, memoryVendor},
-                {"└ " + MODEL, memoryModel},
-                {STORAGE, usingEmunand ? "emuMMC" : "sysMMC"},
-                {"└ eMMC ", getStorageInfo("emmc")},
-                {"└ SD Card", getStorageInfo("sdmc")}
-            };
-            addTable(list, tableData, "", 164, 20, 28, 4);
-            
-            // CPU, GPU, and SOC info
-            tableData.clear();
-            tableData = {{"", "CPU      GPU      SOC"}};
-            addTable(list, tableData, "", 163, 9, 2, 0, DEFAULT_STR, "section", "section", RIGHT_STR, true);
-            
-            tableData.clear();
-            
-            // Branchless validation check - single bitwise OR instead of 6 comparisons
-            if ((cpuSpeedo0 | cpuSpeedo2 | socSpeedo0 | cpuIDDQ | gpuIDDQ | socIDDQ) != 0) {
-                tableData = {
-                    {"Speedo", customAlign(cpuSpeedo0) + " "+DIVIDER_SYMBOL+" " + customAlign(cpuSpeedo2) + " "+DIVIDER_SYMBOL+" " + customAlign(socSpeedo0)},
-                    {"IDDQ",   customAlign(cpuIDDQ) + " "+DIVIDER_SYMBOL+" " + customAlign(gpuIDDQ) + " "+DIVIDER_SYMBOL+" " + customAlign(socIDDQ)}
-                };
-            } else {
-                tableData = {
-                    {"Speedo", "⋯    "+DIVIDER_SYMBOL+"    ⋯    "+DIVIDER_SYMBOL+"    ⋯  "},
-                    {"IDDQ",   "⋯    "+DIVIDER_SYMBOL+"    ⋯    "+DIVIDER_SYMBOL+"    ⋯  "}
-                };
-            }
-            addTable(list, tableData, "", 164, 20, 1, 4);
-
-            //addGap(list, 3);
-            
-            tableData.clear();
+            // hekate's version as read at start-up (unpackDeviceInfo; not a number if there is none)
+            const bool hayHekate = !hekateVersion.empty() && hekateVersion[0] >= '0' && hekateVersion[0] <= '9';
+            oqb::addTabla(list, {
+                { FIRMWARE, hosVersion }, { "Atmosphère", amsVersion },
+                { "hekate", hayHekate ? hekateVersion : UNAVAILABLE_SELECTION }, { LOCAL_IP, getLocalIpAddress() } });
+            oqb::addTabla(list, {
+                { MODEL, modelo }, { MEMORY, partesMemoria().first }, { STORAGE, usingEmunand ? "emuMMC" : "sysMMC" },
+                { t.internaLibre, espacioLibre(false) }, { t.sdLibre, espacioLibre(true) } });
 
             // Get system memory info
             u64 RAM_Used_system_u, RAM_Total_system_u;
@@ -2045,12 +2039,10 @@ public:
             
             char ramString[24];
             const float freeRamMB = static_cast<float>(RAM_Total_system_u - RAM_Used_system_u) / (1024.0f * 1024.0f);
-            snprintf(ramString, sizeof(ramString), "%.2f MB %s", freeRamMB, FREE.c_str());
-            
-            const char* ramColor = freeRamMB >= 9.0f ? "healthy_ram" : (freeRamMB >= 5.0f ? "neutral_ram" : "bad_ram");
+            snprintf(ramString, sizeof(ramString), "%.1f MB %s", freeRamMB, FREE.c_str());
             
             auto* systemMemoryHeader = new oqb::CategoryHeader(SYSTEM_RAM);
-            systemMemoryHeader->setValue(ramString, getRawColor(ramColor, tsl::infoTextColor));
+            systemMemoryHeader->setValue(ramString, tsl::bannerVersionTextColor);
             list->addItem(systemMemoryHeader);
             
             // Overlay Memory options: 4 / 6 / 8 / 10 MB always, plus the custom size
@@ -2103,11 +2095,10 @@ public:
             
             heapTrackbar->setSimpleCallback([this, systemMemoryHeader, freeRamMB, lastSliderMB, heapSizesMB](s16 value, s16 index) {
                 // Deduplicated: update RAM header display from a free-RAM value
-                const auto updateRamDisplay = [&](float freeMB) {
+                const auto updateRamDisplay = [&](float freeMB, bool falta = false) {
                     char buf[24];
-                    snprintf(buf, sizeof(buf), "%.2f MB %s", freeMB, FREE.c_str());
-                    const char* color = freeMB >= 9.0f ? "healthy_ram" : (freeMB >= 5.0f ? "neutral_ram" : "bad_ram");
-                    systemMemoryHeader->setValue(buf, getRawColor(color, tsl::infoTextColor));
+                    snprintf(buf, sizeof(buf), "%.1f MB %s", freeMB, FREE.c_str());
+                    systemMemoryHeader->setValue(buf, falta ? getRawColor("bad_ram", tsl::infoTextColor) : tsl::bannerVersionTextColor);
                 };
             
                 if (index < 0 || static_cast<size_t>(index) >= heapSizesMB.size()) return;
@@ -2124,7 +2115,7 @@ public:
                 if (newMB > oldMB) {
                     constexpr float SAFETY_MARGIN_MB = 5.0f;
                     if (static_cast<float>(newMB) > (freeRamMB + static_cast<float>(oldMB) - SAFETY_MARGIN_MB)) {
-                        updateRamDisplay(freeAfterHeapMB);
+                        updateRamDisplay(freeAfterHeapMB, true);
                         if (tsl::notification)
                             tsl::notification->showNow(NOTIFY_HEADER + NOT_ENOUGH_MEMORY, 23);
                         this->exitOnBack = false;
@@ -2163,38 +2154,38 @@ public:
             
             heapTrackbar->setProgress(initialStep);
             heapTrackbar->disableClickAnimation();
+            heapTrackbar->explica = oqb::linea("overlay_memory");
             list->addItem(heapTrackbar);
 
-            addGap(list, 12);
-
             // Add an "Exit Overlay System" menu item
-            addHoldItem(list, EXIT_OVERLAY_SYSTEM, kHoldExitOverlaySystem);
+            addHoldItem(list, EXIT_OVERLAY_SYSTEM, kHoldExitOverlaySystem, "exit_overlays");
 
         } else if (dropdownSelection == "toolsMenu") {
             // Tools page (right side of System). Every tool is hold-to-execute.
             addHeader(list, TOOLS);
 
             // Same order as HoldAction, starting at kHoldRestoreDefaults
-            static const std::string* const kTools[5][2] = {
-                { &RESTORE_DEFAULTS, &RESTORE_DEFAULTS_INFO },
-                { &RESTORE_ROOT_PKG, &RESTORE_ROOT_PKG_INFO },
-                { &CLEAN_INIS,       &CLEAN_INIS_INFO },
-                { &DOT_CLEAN_SD,     &DOT_CLEAN_SD_INFO },
-                { &NTP_SYNC_TIME,    &NTP_SYNC_TIME_INFO },
+            static const struct { const std::string* nombre; const char* clave; } kTools[5] = {
+                { &RESTORE_DEFAULTS, "restore_defaults" },
+                { &RESTORE_ROOT_PKG, "restore_root" },
+                { &CLEAN_INIS,       "clean_inis" },
+                { &DOT_CLEAN_SD,     "dot_clean" },
+                { &NTP_SYNC_TIME,    "ntp_sync" },
             };
+            for (u32 i = 0; i < 5; ++i)
+                addHoldItem(list, *kTools[i].nombre, static_cast<u8>(kHoldRestoreDefaults + i), kTools[i].clave);
 
-            // Each description is a table without a background: the info symbol in the left
-            // column and the text in the right one, so wrapped lines stay aligned with the text.
-            // The text starts where it would after the symbol in a notification (13 is the
-            // left column's x in drawTable).
-            const std::vector<std::vector<std::string>> noData;
-            const size_t textX = 13 + static_cast<size_t>(tsl::gfx::calculateStringWidth(NOTIFY_HEADER, 16, false));
-            for (u32 i = 0; i < 5; ++i) {
-                addHoldItem(list, *kTools[i][0], static_cast<u8>(kHoldRestoreDefaults + i), false);
-                std::vector<std::string> symbol = { NOTIFY_HEADER }, text = { *kTools[i][1] };
-                drawTable(list, noData, symbol, text, textX, 26, 26, 4, "warning", "warning", "warning", LEFT_STR,
-                          true, false, false, true, AUTO_STR);
-            }
+            // Lo que solo interesa a quien ajusta velocidades: el chip de memoria y la calidad del procesador
+            const auto& t = oqb::tx();
+            const auto tres = [](u32 a, u32 b, u32 c) {
+                return a | b | c ? ult::to_string(a) + " · " + ult::to_string(b) + " · " + ult::to_string(c) : UNAVAILABLE_SELECTION;
+            };
+            auto* tecnicos = new oqb::CategoryHeader(t.datosTecnicos);
+            tecnicos->setValue("CPU · GPU · SOC", tsl::bannerVersionTextColor);
+            list->addItem(tecnicos);
+            oqb::addTabla(list, {
+                { "Speedo", tres(cpuSpeedo0, cpuSpeedo2, socSpeedo0) }, { "IDDQ", tres(cpuIDDQ, gpuIDDQ, socIDDQ) },
+                { "RAM", partesMemoria().second }, { t.chipMemoria, memoryVendor + " " + memoryModel } });
 
         } else if (dropdownSelection == "themeMenu") {
             addHeader(list, THEME);
@@ -2644,33 +2635,12 @@ public:
                 notifTrackbar->setProgress(static_cast<u8>(maxNotifCurrent - 1));
                 notifTrackbar->disableClickAnimation();
 
-                //addHeader(list, "Max Notifications");
-                addGap(list, 12);
+                notifTrackbar->explica = oqb::linea("max_notifications");
                 list->addItem(notifTrackbar);
             }
 
-            {
-                addHeader(list, USER_GUIDE);
-                
-                std::vector<std::string> sectionLines = {
-                    DISMISS_NOTIFICATION,
-                    API_TOGGLE,
-                };
-                
-                std::vector<std::string> infoLines = {
-                    "\uE0B6 ("+CLICK+")\uE058 ("+TAP+")",
-                    "\uE0B6 ("+HOLD_FOR_4S+")",
-                };
-                
-                size_t maxInfoWidth = 0;
-                for (const auto& s : infoLines)
-                    maxInfoWidth = std::max(maxInfoWidth, static_cast<size_t>(tsl::gfx::calculateStringWidth(s, 16, false)));
-                
-                std::vector<std::vector<std::string>> dummyTableData;
-                drawTable(list, dummyTableData, sectionLines, infoLines,
-                    static_cast<size_t>(tsl::cfg::FramebufferWidth) - 90 - maxInfoWidth,
-                    20, 9, 4);
-            }
+            addHeader(list, USER_GUIDE);
+            oqb::addTabla(list, { { DISMISS_NOTIFICATION, oqb::tx().cerrarAviso } });
 
         } else if (dropdownSelection == "miscMenu") {
             // Load INI section once instead of 14 separate file reads
@@ -2699,7 +2669,7 @@ public:
             //useLaunchRecall = getBoolValue("launch_recall", true); // TRUE_STR default
             //createToggleListItem(list, LAUNCH_RECALL, useLaunchRecall, "launch_recall");
 
-            std::vector<std::string> holdLabels = {"0.5s", "1.0s", "1.5s", "2.0s", "2.5s", "3.0s", "3.5s", "4.0s", "4.5s", "5.0s"};
+            std::vector<std::string> holdLabels = {"0.5 s", "1.0 s", "1.5 s", "2.0 s", "2.5 s", "3.0 s", "3.5 s", "4.0 s", "4.5 s", "5.0 s"};
             auto* holdDurationTrackbar = new oqb::NamedStepTrackBarV2(
                 HOLD_DURATION,
                 "",
@@ -2723,6 +2693,7 @@ public:
                 holdDurationTrackbar->setProgress(progress);
                 holdDurationTrackbar->disableClickAnimation();
             }
+            holdDurationTrackbar->explica = oqb::linea("hold_duration");
             list->addItem(holdDurationTrackbar);
 
             static const ToggleRow kUserGuide[] = {
@@ -2753,6 +2724,7 @@ public:
                 static const std::string* const kMvLabel[] = { &BOTH, &HANDHELD, &DOCKED };   // by mode
                 auto* mvItem = new oqb::ListItem(MASTER_VOLUME,
                     *kMvLabel[ult::masterVolumeMode.load(std::memory_order_acquire) % 3], true);
+                mvItem->explica = oqb::linea("master_volume_mode");
                 mvItem->setClickListener([mvItem](uint64_t keys) {
                     if (runningInterpreter.load(std::memory_order_acquire) ||
                         !((keys & KEY_A) && !(keys & ~KEY_A & ALL_KEYS_MASK)))
@@ -2846,7 +2818,7 @@ public:
             if (onLeftPage) pageRightLabel = (dropdownSelection == "wallpaperMenu") ? PRESETS :
                                              (dropdownSelection == "systemMenu")    ? TOOLS : SETTINGS;
             else            pageLeftLabel  = (dropdownSelection == "wallpaperSettingsMenu") ? WALLPAPER :
-                                             (dropdownSelection == "toolsMenu")             ? SYSTEM : THEME;
+                                             (dropdownSelection == "toolsMenu")             ? SYSTEM : std::string(oqb::tx().temas);
         }
         auto* rootFrame = new oqb::Pagina(CAPITAL_ULTRAHAND_PROJECT_NAME, versionLabel, false, "", "",
                                                      pageLeftLabel, pageRightLabel);
@@ -3092,7 +3064,7 @@ public:
         if (returningToSettings && !(keysDown & KEY_B)) {
             returningToSettings = false;
             inSettingsMenu = true;
-            tsl::impl::parseOverlaySettings();
+            releeAjustes();
         }
         
         if (triggerExit.exchange(false, std::memory_order_acq_rel)) {
@@ -3164,6 +3136,7 @@ public:
         if (currentValue.empty() && !initialState) currentValue = FALSE_STR;
 
         auto* toggleListItem = new oqb::ToggleListItem(label, initialState, ON, OFF);
+        toggleListItem->explica = oqb::linea(iniKey);
         toggleListItem->setState(currentValue != FALSE_STR);
         toggleListItem->setStateChangedListener([this, iniKey, listItem = toggleListItem, handleReload](bool state) {
             tsl::Overlay::get()->getCurrentGui()->requestFocus(listItem, tsl::FocusDirection::None);
@@ -3226,9 +3199,8 @@ public:
     
     void addDeleteItem(tsl::elm::List* list, bool isOverlay) {
 
-        addGap(list, 12);
-
         auto* deleteListItem = new oqb::ListItem(isOverlay ? DELETE_OVERLAY : DELETE_PACKAGE);
+        deleteListItem->explica = oqb::linea("eliminar");
         deleteListItem->setValue(HOLD_A_SYMBOL, true);
         
         deleteListItem->setClickListener([this, deleteListItem](uint64_t keys) -> bool {
@@ -3259,7 +3231,6 @@ public:
     // Helper lambdas and common setup
     virtual tsl::elm::Element* createUI() override {
         settingsIniPath = (entryMode == OVERLAY_STR) ? OVERLAYS_INI_FILEPATH : PACKAGES_INI_FILEPATH;
-        const std::string header = title + (!version.empty() ? (" " + version) : "");
         inSettingsMenu = dropdownSelection.empty();
         inSubSettingsMenu = !dropdownSelection.empty();
         
@@ -3295,7 +3266,32 @@ public:
         auto* list = new oqb::Lista();
     
         if (inSettingsMenu) {
-            addHeader(list, SETTINGS + " "+DIVIDER_SYMBOL+" " + header);
+            // Fijarlo en el juego abierto (los ocultos no: no salen en la lista)
+            if (entryMode == OVERLAY_STR && lastMenu != "hiddenMenuMode") {
+                auto& datos = oqb::Datos::get();
+                if (const u64 juego = datos.miraJuego()) {
+                    const auto& t = oqb::tx();
+                    auto* titulo = new oqb::CategoryHeader(t.juegoAbierto);
+                    if (datos.juego != t.juegoAbierto) titulo->setValue(datos.juego, tsl::bannerVersionTextColor);
+                    list->addItem(titulo);
+                    const std::string clave = oqb::claveJuego(juego);
+                    auto* fijar = new oqb::ToggleListItem(t.fijarJuego, false, ON, OFF);
+                    fijar->explica = oqb::linea("fijar");
+                    fijar->setState(getValue(clave) == TRUE_STR);
+                    fijar->setStateChangedListener([this, clave, fijar](bool si) {
+                        tsl::Overlay::get()->getCurrentGui()->requestFocus(fijar, tsl::FocusDirection::None);
+                        if (si) setIniFileValue(settingsIniPath, entryName, clave, TRUE_STR);
+                        else removeIniKey(settingsIniPath, entryName, clave);
+                        reloadMenu = true;
+                    });
+                    list->addItem(fijar);
+                }
+            }
+            {
+                auto* nombre = new oqb::CategoryHeader(title);
+                nombre->setValue(version, tsl::bannerVersionTextColor);
+                list->addItem(nombre);
+            }
     
             // Key Combo Item
             {
@@ -3303,7 +3299,9 @@ public:
                 std::string displayCombo = currentCombo.empty() ? OPTION_SYMBOL : currentCombo;
                 if (!currentCombo.empty()) convertComboToUnicode(displayCombo);
                 
-                auto* item = new oqb::ListItem(KEY_COMBO);
+                auto* item = new oqb::ListItem(oqb::tx().atajoBotones);
+                item->explica = oqb::linea("atajo");
+                item->esAtajo = true;
                 item->setValue(displayCombo);
                 item->setClickListener(navClick(entryName, entryMode, title, version, KEY_COMBO_STR, item));
                 list->addItem(item);
@@ -3316,6 +3314,7 @@ public:
             // Sort Priority Item
             {
                 auto* item = new oqb::ListItem(SORT_PRIORITY);
+                item->explica = oqb::linea("priority");
                 item->setValue(getValue(PRIORITY_STR));
                 item->setClickListener(navClick(entryName, entryMode, title, version, PRIORITY_STR, item));
                 list->addItem(item);
@@ -3336,6 +3335,7 @@ public:
                 const std::vector<std::string> modeList = splitIniList(getValue("mode_args"));
                 if (!modeList.empty()) {
                     auto* item = new oqb::ListItem(LAUNCH_MODES);
+                    item->explica = oqb::linea("modes");
                     item->setValue(DROPDOWN_SYMBOL);
                     item->setClickListener(navClick(entryName, entryMode, title, version, MODE_STR, item));
                     list->addItem(item);
@@ -3347,6 +3347,7 @@ public:
                 }
             } else if (entryMode == PACKAGE_STR) {
                 auto* item = new oqb::ListItem(OPTIONS);
+                item->explica = oqb::linea("options");
                 item->setValue(DROPDOWN_SYMBOL);
                 item->setClickListener(navClick(entryName, entryMode, title, version, "options", item));
                 list->addItem(item);
@@ -3362,7 +3363,7 @@ public:
             if (!modeList.empty()) {
 
                 auto* systemMemoryHeader = new oqb::CategoryHeader(MODE);
-                systemMemoryHeader->setValue(KEY_COMBO, tsl::headerTextColor);
+                systemMemoryHeader->setValue(oqb::tx().atajoBotones, tsl::headerTextColor);
                 list->addItem(systemMemoryHeader);
                 
                 if (combos.size() < modeList.size()) combos.resize(modeList.size(), "");
@@ -3407,7 +3408,7 @@ public:
             }
             
         } else if (dropdownSelection == KEY_COMBO_STR) {
-            addHeader(list, KEY_COMBO);
+            addHeader(list, oqb::tx().atajoBotones);
             const std::string currentCombo = getValue(KEY_COMBO_STR);
             
             // Get global default combo
@@ -7996,6 +7997,10 @@ private:
     static constexpr const char* ULTIMO_OVERLAY = "oqb_last_overlay";
     std::string ultimoOverlay, filaUltimo;
 
+    // Overlays fijados: el juego con el que se armó la lista y las claves de los juegos que tienen alguno
+    u64 juegoLista = 0;
+    std::set<std::string> juegosConFijados;
+
     // Guarda una fila; se coloca en la lista cuando ya están todas (ponFilas)
     void guardaFila(oqb::Fila* fila, bool favorita, const std::string& prioridad, const std::string& original, const std::string& combo) {
         oqb::Ficha f = oqb::ficha(original, oqb::enEspanol, descripciones);
@@ -8003,7 +8008,7 @@ private:
         fila->desc = std::move(f.desc);
         fila->favorita = favorita;
         if (ult::useLaunchCombos) fila->combo = oqb::atajo(combo);
-        filas.emplace_back((favorita ? "!" : "") + prioridad + oqb::minusculas(fila->nombre), fila);
+        filas.emplace_back(std::string(fila->fijada ? " " : "") + (favorita ? "!" : "") + prioridad + oqb::minusculas(fila->nombre), fila);
     }
 
     // Devuelve true si no hay nada que elegir
@@ -8176,7 +8181,7 @@ public:
             auto iniData = getParsedDataFromIniFile(ULTRAHAND_CONFIG_INI_PATH);
             auto& ultrahandSection = iniData[ULTRAHAND_PROJECT_NAME];
             bool needsUpdate = false;
-            oqb::enEspanol = getValueOrDefault(ultrahandSection, DEFAULT_LANG_STR, "en") == "es" || oqb::consolaEnEspanol();
+            oqb::enEspanol = getValueOrDefault(ultrahandSection, DEFAULT_LANG_STR, "en") == "es";
             ultimoOverlay = getValueOrDefault(ultrahandSection, ULTIMO_OVERLAY, "");
             // Abierto con su atajo, sin pasar por esta lista: también cuenta
             const std::string& vuelve = !comboReturnOverlayFilename.empty() ? comboReturnOverlayFilename : lastOverlayFilename;
@@ -8287,6 +8292,17 @@ public:
         return rootFrame;
     }
 
+    // Antes de dibujar: si se acaba de abrir el menú con otro juego y cambian los fijados, la
+    // lista se arma de nuevo. swapTo elimina esta página: después no se toca nada suyo.
+    virtual void update() override {
+        if (!oqb::recienAbierto || !enOverlays() || !dropdownSection.empty()) return;
+        oqb::recienAbierto = false;
+        const u64 ahora = oqb::Datos::idJuego();
+        if (ahora == juegoLista || runningInterpreter.load(std::memory_order_acquire)) return;
+        const auto tiene = [this](u64 id) { return id && juegosConFijados.count(oqb::claveJuego(id)); };
+        if (tiene(ahora) || tiene(juegoLista)) tsl::swapTo<MainMenu>();
+    }
+
     // Controles (como pestaña si no hay paquetes) y sus secciones: las órdenes del paquete raíz
     tsl::elm::Element* creaSeccion() {
         menuMode = PACKAGES_STR;
@@ -8345,6 +8361,9 @@ public:
     // Los overlays de esta página (o sus ocultos), a filas
     void buscaOverlays() {
         std::map<std::string, std::string> combos;   // archivo -> atajo
+        std::set<std::string> fijados;               // archivos fijados en el juego abierto
+        juegoLista = enOverlays() ? oqb::Datos::idJuego() : 0;
+        const std::string claveJuego = juegoLista ? oqb::claveJuego(juegoLista) : "";
 
         std::vector<std::string> overlayFiles = getFilesListByWildcards(OVERLAY_PATH+"*.ovl");
         
@@ -8411,6 +8430,12 @@ public:
                     const std::string& hide = getValueOrDefault(it->second, HIDE_STR, FALSE_STR);
                     const bool isHidden = (hide == TRUE_STR);
                     
+                    if (!isHidden && enOverlays())
+                        for (auto f = it->second.lower_bound(oqb::FIJADO); f != it->second.end() && f->first.compare(0, oqb::FIJADO.size(), oqb::FIJADO) == 0; ++f) {
+                            if (f->second != TRUE_STR) continue;
+                            juegosConFijados.insert(f->first);
+                            if (f->first == claveJuego) fijados.insert(overlayFileName);
+                        }
                     if (isHidden) {
                         if (!hideUnsupported || !requiresLNY2 || 
                             usingLNY2(OVERLAY_PATH + overlayFileName) || 
@@ -8635,6 +8660,7 @@ public:
                 if (requiresAMS110Handling) {
                     listItem->isLocked = true;
                 }
+                listItem->fijada = fijados.count(overlayFileName) != 0;
                 guardaFila(listItem, overlayStarred, prioridadDe(taintedOverlayFileName), std::get<1>(listInfoCache.overlay(overlayFileName)), combos[overlayFileName]);
             }
             
@@ -9272,7 +9298,14 @@ void initializeSettingsAndDirectories() {
     ensureDefault("center_widget_alignment",  TRUE_STR);
     ensureDefault("extended_widget_backdrop", TRUE_STR); // inverted: true = extended backdrop off
     ensureDefault("datetime_format",          DEFAULT_DT_FORMAT);
+    // En una consola en español, el español: una sola vez, por si venía puesto el inglés de fábrica
     ensureDefault(DEFAULT_LANG_STR.c_str(),   "en");
+    if (sec[DEFAULT_LANG_STR].empty()) sec[DEFAULT_LANG_STR] = "en";
+    if (sec.count(IDIOMA_ELEGIDO) == 0 && oqb::consolaEnEspanol()) {
+        if (sec[DEFAULT_LANG_STR] == "en") sec[DEFAULT_LANG_STR] = "es";
+        sec[IDIOMA_ELEGIDO] = TRUE_STR;
+        needsUpdate = true;
+    }
 
     // [memory] custom_overlay_memory_MB: the 5th "Overlay Memory" option in Settings
     // (12 MB and up; 4 / 6 / 8 / 10 MB are always listed). Nothing is written by
@@ -9373,6 +9406,7 @@ void initializeSettingsAndDirectories() {
         useRightAlignment = parsedRightAlignment;
         ult::useStickNavigation = parsedStickNavigation;
     }
+    oqb::ponIdioma(sec[DEFAULT_LANG_STR]);
 
     static bool hasInitialized = false;
     if (!hasInitialized) {
@@ -9395,7 +9429,7 @@ public:
      * This function is called when the overlay transitions from an invisible state to a visible state.
      * It can be used to perform actions or updates specific to the overlay's visibility.
      */
-    virtual void onShow() override {} 
+    virtual void onShow() override { oqb::recienAbierto = true; }
     
     /**
      * @brief Performs actions when the overlay becomes visible.

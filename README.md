@@ -9,6 +9,8 @@ Versión de **OH! QUÉ BACÁN (OQB!)** de [Ultrahand Overlay](https://github.com
 - Diseño nuevo en todas las páginas, con textos más grandes y la descripción de cada overlay debajo de su nombre.
 - Tarjeta del juego abierto con CPU, GPU y RAM. Sin juego: espacio en la SD, memoria libre y Wi-Fi.
 - Pestaña **Controles**: brillo, volumen, modo avión, reposo, reiniciar y apagar. Si instalas paquetes, la pestaña pasa a ser **Paquetes**, con Controles al final.
+- **Fijar en este juego**: con un juego abierto, pulsa Y sobre un overlay y elige «Fijar en este juego». Saldrá arriba del todo cada vez que abras Ultrahand en ese juego.
+- **Ajustes en español**, con una línea que explica cada opción. Si tu consola está en español, se pone solo la primera vez.
 - El cursor empieza en el último overlay que usaste.
 - 10 temas de color. El predeterminado es Miami.
 
@@ -20,6 +22,10 @@ Necesitas tener Ultrahand instalado. Copia en la SD, reemplazando lo que haya:
 
 - `ovlmenu.ovl` en `/switch/.overlays/`
 - la carpeta `themes` en `/config/ultrahand/`
+
+## Actualizar
+
+En OQB Updater, abre **Apps** y busca **Ultrahand OQB**. También puedes repetir la instalación con el zip del último release. Tus ajustes no se tocan.
 
 ## Compilar
 

@@ -34,6 +34,49 @@ inline bool consolaEnEspanol() {
 }
 
 inline const Textos& tx() { return textos(enEspanol); }
+inline const char* linea(std::string_view clave) { return linea(clave, enEspanol); }
+
+// Después de que la librería cargue el idioma: el español va dentro, sin depender de lang/es.json
+inline void ponIdioma(std::string_view codigo) {
+    enEspanol = codigo == "es";
+    if (!enEspanol) return;
+    static constexpr struct { std::string* var; const char* texto; } T[] = {
+        #define ES(var, texto) { &ult::var, texto },
+        #include "oqb_espanol.hpp"
+        #undef ES
+    };
+    for (const auto& t : T) *t.var = t.texto;
+}
+
+// "ZL+ZR+DDOWN" -> "ZL + ZR + ▼"
+inline std::string atajo(const std::string& combo) {
+    std::string r, t;
+    const auto fin = [&] {
+        if (t.empty()) return;
+        if (!r.empty()) r += " + ";
+        if (t == "DUP") r += kArriba;
+        else if (t == "DDOWN") r += kAbajo;
+        else if (t == "DLEFT") r += kIzquierda;
+        else if (t == "DRIGHT") r += kDerecha;
+        else if (t == "PLUS") r += "(+)";
+        else if (t == "MINUS") r += "(-)";
+        else r += t;
+        t.clear();
+    };
+    for (char c : combo) {
+        if (c == '+') fin();
+        else if (c >= 'a' && c <= 'z') t += char(c - 32);
+        else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) t += c;
+    }
+    fin();
+    return r;
+}
+// Lo mismo, desde los iconos con que Ultrahand muestra un atajo
+inline std::string atajoDeIconos(std::string s) {
+    for (const auto& k : ult::KEYS_INFO)
+        for (size_t i; (i = s.find(k.glyph)) != std::string::npos;) s.replace(i, std::strlen(k.glyph), k.name);
+    return atajo(s);
+}
 
 inline const Paleta& paleta() {
     static Paleta p;
@@ -130,9 +173,11 @@ inline void escribe(tsl::gfx::Renderer* r, const std::string& s, int x, int y, i
 template <class B> class Vestida : public B {
 public:
     using B::B;
+    const char* explica = "";               // para qué sirve, debajo del nombre
+    bool esAtajo = false;                   // su valor es un atajo de botones
     void layout(u16, u16, u16, u16) override {
         const bool mini = this->m_listItemHeight < tsl::style::ListItemDefaultHeight;
-        this->setBoundaries(kX0, this->getY(), kX1 - kX0, mini ? kFilaMini : kFilaPagina);
+        this->setBoundaries(kX0, this->getY(), kX1 - kX0, *explica ? kFila : mini ? kFilaMini : kFilaPagina);
     }
     void drawSeparators(tsl::gfx::Renderer*) override {}
     void drawClickFlash(tsl::gfx::Renderer*) override {}
@@ -166,7 +211,9 @@ public:
             const bool bloqueado = apagada || this->m_lockedLook;
             const float v = this->m_switchInit ? this->currentSwitchP() : float(this->m_state);
             if (!this->m_switchInit) { this->m_switchInit = true; this->m_switchTargetP = this->m_switchAnimFromP = v; this->m_switchAnimStartNs = 0; }
-            d.filaPagina(y, h, this->m_text_clean, cn, "", {}, seg, kDerecha0 - Dibujo<Lienzo>::kInterruptor - 14);
+            constexpr int fin = kDerecha0 - Dibujo<Lienzo>::kInterruptor - 14;
+            if (*explica) d.filaExplicada(y, this->m_text_clean, cn, explica, "", {}, "", seg, fin);
+            else d.filaPagina(y, h, this->m_text_clean, cn, "", {}, seg, fin);
             d.interruptor(kDerecha0 - Dibujo<Lienzo>::kInterruptor, cy, v, bloqueado);
         } else if (f.m_radioSelector) {
             bool elegida = enCurso || fallo || this->m_value == ult::CHECKMARK_SYMBOL;
@@ -182,11 +229,19 @@ public:
             const auto tiene = [this](const std::string& s) { return this->m_value.find(s) != std::string::npos; };
             const bool trabaja = enCurso || (ult::runningInterpreter.load(std::memory_order_acquire) &&
                                              (tiene(ult::DOWNLOAD_SYMBOL) || tiene(ult::UNZIP_SYMBOL) || tiene(ult::COPY_SYMBOL)));
+            const bool vacio = this->m_value == ult::OPTION_SYMBOL;
             const Tono cv = trabaja ? tono(tsl::inprogressTextColor) : fallo ? tono(tsl::invalidTextColor)
                           : f.m_hasCustomValueColor ? tono(this->m_customValueColor)
-                          : this->m_value == ult::DROPDOWN_SYMBOL || this->m_value == ult::OPTION_SYMBOL || f.m_faint ? p.gris
+                          : this->m_value == ult::DROPDOWN_SYMBOL || (vacio && (!*explica || esAtajo)) || f.m_faint ? p.gris
                           : sel ? p.selTexto : p.acento;
-            d.filaPagina(y, h, this->m_text_clean, cn, enCurso ? ult::THROBBER_SYMBOLS[(ahora / 166'000'000ULL) % ult::THROBBER_SYMBOLS.size()] : this->m_value, cv, seg);
+            const std::string& valor = enCurso ? ult::THROBBER_SYMBOLS[(ahora / 166'000'000ULL) % ult::THROBBER_SYMBOLS.size()] : this->m_value;
+            if (!*explica) d.filaPagina(y, h, this->m_text_clean, cn, valor, cv, seg);
+            else {
+                const bool conAtajo = esAtajo && !vacio && !valor.empty();
+                d.filaExplicada(y, this->m_text_clean, cn, explica,
+                                valor == ult::DROPDOWN_SYMBOL ? "" : vacio ? tx().ninguno : valor == ult::HOLD_A_SYMBOL ? tx().mantenA : valor,
+                                cv, conAtajo ? atajoDeIconos(valor) : "", seg);
+            }
         }
     }
 };
@@ -198,9 +253,15 @@ using DummyListItem  = tsl::elm::DummyListItem;                 // no se ve
 template <class B> class Deslizador : public B {
 public:
     using B::B;
+    const char* explica = "";               // para qué sirve, entre el nombre y la barra
     // Los límites están puestos para que la barra (que la pieza original calcula desde ellos
     // para el toque) quede de x = 31 a x = 417, o desde 68 si lleva un icono delante.
-    void layout(u16, u16, u16, u16) override { this->setBoundaries(-28, this->getY(), 481, this->m_showLabel ? kDeslizador : 84); }
+    void layout(u16, u16, u16, u16) override { this->setBoundaries(-28, this->getY(), 481, !this->m_showLabel ? 84 : *explica ? kDeslizadorLinea : kDeslizador); }
+    // La pieza original busca la barra a 53 px del borde; con la explicación está más abajo
+    bool onTouch(tsl::elm::TouchEvent e, s32 cx, s32 cy, s32 px, s32 py, s32 ix, s32 iy) override {
+        const s32 b = baja();
+        return B::onTouch(e, cx, cy - b, px, py - b, ix, iy - b);
+    }
     void drawSeparators(tsl::gfx::Renderer*) override {}
     void drawClickFlash(tsl::gfx::Renderer*) override {}
     void drawHighlight(tsl::gfx::Renderer*) override {
@@ -237,8 +298,10 @@ public:
         const float v = this->m_maxValue > this->m_minValue ? float(this->m_value - this->m_minValue) / (this->m_maxValue - this->m_minValue) : 0;
         const bool pasos = this->m_usingNamedStepTrackbar || this->m_usingStepTrackbar;
         d.deslizador(y, this->m_showLabel ? this->m_labelShown : "", this->m_valuePart,
-                     { this->barX(), this->barWidth(), this->barCenterY(), v, pasos ? this->m_numSteps : 0, abierta }, sel);
+                     { this->barX(), this->barWidth(), this->barCenterY() + baja(), v, pasos ? this->m_numSteps : 0, abierta }, sel, explica);
     }
+private:
+    int baja() const { return *explica ? kDeslizadorLinea - kDeslizador : 0; }
 };
 using TrackBarV2          = Deslizador<tsl::elm::TrackBarV2>;
 using StepTrackBarV2      = Deslizador<tsl::elm::StepTrackBarV2>;
@@ -279,6 +342,25 @@ private:
     int m_hueco;
     Tono m_color;
 };
+
+// Tarjeta de datos de la consola: nombre y valor (el que no cabe, se desliza)
+class Tabla : public tsl::elm::Element {
+public:
+    Tabla(std::vector<Dato> f) : m_filas(std::move(f)), m_desde(ult::nowNs()) { m_isItem = false; m_isTable = true; }
+    int alto() const { return Dibujo<Lienzo>::altoTabla(int(m_filas.size())); }
+    void layout(u16, u16, u16, u16) override {}
+    void draw(tsl::gfx::Renderer* r) override {
+        Lienzo l(r, int(ult::activeHeaderHeight), kPieY);
+        Dibujo(l, paleta()).tabla(getY(), m_filas, (ult::nowNs() - m_desde) * 1e-9f);
+    }
+private:
+    std::vector<Dato> m_filas;
+    u64 m_desde;
+};
+inline void addTabla(tsl::elm::List* list, std::vector<Dato> filas) {
+    auto* t = new Tabla(std::move(filas));
+    list->addItem(t, u16(t->alto()));
+}
 
 // La tabla de datos de un overlay o paquete (tsl::elm::addInfoTable), con nuestra letra
 inline void addInfoTable(tsl::elm::List* list, std::initializer_list<tsl::elm::InfoField> campos) {

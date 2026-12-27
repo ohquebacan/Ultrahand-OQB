@@ -57,7 +57,8 @@ include $(DEVKITPRO)/libnx/switch_rules
 #---------------------------------------------------------------------------------
 APP_TITLE	:= Ultrahand
 APP_AUTHOR	:= ppkantorski
-APP_VERSION	:= 2.6.5
+# 2.6.5 es la del original; el -N, la nuestra: OQB Updater lo lee para avisar de una nueva
+APP_VERSION	:= 2.6.5-2
 TARGET		:= ovlmenu
 BUILD		:= build
 SOURCES		:= source common

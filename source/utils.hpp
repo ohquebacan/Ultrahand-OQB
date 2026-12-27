@@ -3274,7 +3274,7 @@ namespace {
             case 5:  value = hosVersion; break;
             case 6:  value = hekateVersion; break;
             case 7:  value = ovlloaderVersion; break;
-            case 8:  value = APP_VERSION; break;
+            case 8:  value = cleanVersionLabel(APP_VERSION); break; // sin el -N: los paquetes esperan la del original
             case 9:  value = packageRootLayerVersion; break;
             case 10: value = ult::to_string(cpuSpeedo0); break;
             case 11: value = ult::to_string(cpuIDDQ); break;
