@@ -189,7 +189,7 @@ private:
 class Aviso : public tsl::elm::Element {
 public:
     Aviso(const char* t, const char* a, const char* b) : m_t(t), m_a(a), m_b(b) { m_isItem = false; }
-    void draw(tsl::gfx::Renderer* r) override { Lienzo l(r, kListaY, kPieY); Dibujo(l, paleta()).aviso(getY(), m_t, m_a, m_b); }
+    void draw(tsl::gfx::Renderer* r) override { Lienzo l(r, int(ult::activeHeaderHeight), kPieY); Dibujo(l, paleta()).aviso(getY(), m_t, m_a, m_b); }
     void layout(u16, u16, u16, u16) override {}
 private:
     std::string m_t, m_a, m_b;
@@ -237,7 +237,7 @@ public:
     void layout(u16, u16, u16, u16) override {}
     void draw(tsl::gfx::Renderer* r) override {
         const auto& d = Datos::get();
-        Lienzo l(r, kListaY, kPieY);
+        Lienzo l(r, int(ult::activeHeaderHeight), kPieY);
         Dibujo(l, paleta()).tarjeta(getY() + 13, d.juego, d.hayJuego, d.datos);
     }
 };
@@ -245,8 +245,54 @@ public:
 // La lista, que además sabe si queda algo por debajo del pie
 class Lista : public tsl::elm::List {
 public:
+    bool conTarjeta = false;                // lleva la del juego abierto: hay que leer sus datos
     bool sigue() { return !m_items.empty() && m_items.back()->getBottomBound() > kPieY; }
 };
+
+// ---- Piezas para paquetes ------------------------------------------------------------------
+// Una sección con ";mode=table" y ";oqb=<pieza>" se dibuja con nuestro diseño. El Ultrahand
+// original no conoce ";oqb=" y muestra la tabla:
+//   tarjeta       el juego abierto y la velocidad de la consola
+//   seccion       título de una parte, con un dato a la derecha:  'Título' 'dato'
+//   aviso         un título y dos líneas, una por renglón
+//   datos         nombre y valor en cada renglón
+//   nota          tarjeta con una línea por renglón; nota_consola empieza por el modelo
+class Nota : public tsl::elm::Element {
+public:
+    Nota(std::vector<std::string> l) : m_lineas(std::move(l)) { m_isItem = false; m_isTable = true; }
+    int alto() const { return Dibujo<Lienzo>::altoNota(int(m_lineas.size())); }
+    void layout(u16, u16, u16, u16) override {}
+    void draw(tsl::gfx::Renderer* r) override { Lienzo l(r, int(ult::activeHeaderHeight), kPieY); Dibujo(l, paleta()).nota(getY(), m_lineas); }
+private:
+    std::vector<std::string> m_lineas;
+};
+
+inline bool tarjetaPuesta = false;          // la página que se está armando lleva la tarjeta del juego
+inline void ponPieza(tsl::elm::List* list, const std::string& pieza, const std::vector<std::vector<std::string>>& renglones) {
+    const auto celda = [&](size_t i, size_t j) { return i < renglones.size() && j < renglones[i].size() ? traduce(renglones[i][j]) : std::string(); };
+    if (pieza == "tarjeta") {
+        list->addItem(new Hueco(), 1);
+        list->addItem(new Tarjeta(), Tarjeta::kAlto);
+        list->addItem(new Hueco(), 12);
+        tarjetaPuesta = true;
+    } else if (pieza == "seccion") {
+        auto* t = new CategoryHeader(celda(0, 0));
+        t->setValue(celda(0, 1), tsl::bannerVersionTextColor);
+        list->addItem(t);
+    } else if (pieza == "aviso") {
+        list->addItem(new Aviso(celda(0, 0).c_str(), celda(1, 0).c_str(), celda(2, 0).c_str()), 104);
+    } else if (pieza == "datos") {
+        std::vector<Dato> filas;
+        for (size_t i = 0; i < renglones.size(); ++i) filas.push_back({ celda(i, 0), celda(i, 1) });
+        addTabla(list, std::move(filas));
+    } else if (pieza == "nota" || pieza == "nota_consola") {
+        std::vector<std::string> lineas;
+        if (pieza == "nota_consola") lineas.push_back(std::string(tx().sonPara) + modelo());
+        for (size_t i = 0; i < renglones.size(); ++i) lineas.push_back(celda(i, 0));
+        auto* n = new Nota(std::move(lineas));
+        list->addItem(n, u16(n->alto()));
+    }
+}
 
 // ---- Marcos ------------------------------------------------------------------------------
 // Lo común: fondo, pestañas y pie, que atienden el dedo aquí (las zonas del pie original se apagan)
@@ -367,7 +413,7 @@ public:
 
     void draw(tsl::gfx::Renderer* r) override {
         Datos& dt = Datos::get();
-        dt.lee(false);
+        dt.lee(m_lista && m_lista->conTarjeta);
         const bool liso = fondo(r);
         if (m_contentElement) m_contentElement->frame(r);
         {
@@ -414,12 +460,6 @@ public:
 private:
     int m_pestana = -1;
     u64 m_desde;
-
-    static std::string traduce(const std::string& s) {
-        std::shared_lock<std::shared_mutex> cerrojo(tsl::gfx::s_translationCacheMutex);
-        const auto it = ult::translationCache.find(s);
-        return it != ult::translationCache.end() ? it->second : s;
-    }
 };
 
 }   // namespace oqb

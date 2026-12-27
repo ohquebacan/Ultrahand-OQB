@@ -11,6 +11,7 @@ Versión de **OH! QUÉ BACÁN (OQB!)** de [Ultrahand Overlay](https://github.com
 - Pestaña **Controles**: brillo, volumen, modo avión, reposo, reiniciar y apagar. Si instalas paquetes, la pestaña pasa a ser **Paquetes**, con Controles al final.
 - **Fijar en este juego**: con un juego abierto, pulsa Y sobre un overlay y elige «Fijar en este juego». Saldrá arriba del todo cada vez que abras Ultrahand en ese juego.
 - **Ajustes en español**, con una línea que explica cada opción. Si tu consola está en español, se pone solo la primera vez.
+- **Perfiles OQB Horizon OC**, un paquete aparte para elegir la velocidad de cada juego.
 - El cursor empieza en el último overlay que usaste.
 - 10 temas de color. El predeterminado es Miami.
 
@@ -22,6 +23,17 @@ Necesitas tener Ultrahand instalado. Copia en la SD, reemplazando lo que haya:
 
 - `ovlmenu.ovl` en `/switch/.overlays/`
 - la carpeta `themes` en `/config/ultrahand/`
+
+## Perfiles OQB Horizon OC
+
+![Perfiles OQB Horizon OC](.pics/perfiles-oqb.png)
+
+Con un juego abierto, entra en **Paquetes → Perfiles OQB Horizon OC** y elige Ahorro, Equilibrado, Rendimiento o Normal. Se guarda para ese juego y se aplica al momento. La página **Velocidades** muestra los MHz de cada perfil en tu consola.
+
+- Necesita [Horizon OC](https://github.com/Horizon-OC/Horizon-OC) 2.6.1 o más nuevo, de Souldbminer, Lightos y colaboradores.
+- Para instalarlo, descomprime `Perfiles-OQB-Horizon-OC.zip` del último release en la raíz de la SD, o copia la carpeta [`paquetes/Perfiles OQB`](paquetes/Perfiles%20OQB) en `/switch/.packages/`.
+- Si ya tenías un perfil hecho a mano, se guarda una copia y vuelves a él con «El tuyo».
+- No toca el voltaje. Rendimiento calienta más y gasta más batería. El overclock es bajo tu responsabilidad.
 
 ## Actualizar
 

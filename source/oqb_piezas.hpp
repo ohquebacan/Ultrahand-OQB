@@ -48,6 +48,26 @@ inline void ponIdioma(std::string_view codigo) {
     for (const auto& t : T) *t.var = t.texto;
 }
 
+// Los textos de un paquete, en el idioma elegido si trae su carpeta lang/
+inline std::string traduce(const std::string& s) {
+    std::shared_lock<std::shared_mutex> cerrojo(tsl::gfx::s_translationCacheMutex);
+    const auto it = ult::translationCache.find(s);
+    return it != ult::translationCache.end() ? it->second : s;
+}
+
+// El modelo de la consola, como lo conoce la gente
+inline const char* modelo() {
+    SetSysProductModel m = SetSysProductModel_Invalid;
+    setsysGetProductModel(&m);
+    switch (m) {
+        case SetSysProductModel_Nx:   return "V1";
+        case SetSysProductModel_Iowa: return "V2";
+        case SetSysProductModel_Hoag: return "Lite";
+        case SetSysProductModel_Aula: return "OLED";
+        default:                      return "Switch";
+    }
+}
+
 // "ZL+ZR+DDOWN" -> "ZL + ZR + ▼"
 inline std::string atajo(const std::string& combo) {
     std::string r, t;
@@ -175,6 +195,7 @@ public:
     using B::B;
     const char* explica = "";               // para qué sirve, debajo del nombre
     bool esAtajo = false;                   // su valor es un atajo de botones
+    int  marca = -1;                        // redondel de elegir uno: 1 marcado, 0 vacío, -1 sin él
     void layout(u16, u16, u16, u16) override {
         const bool mini = this->m_listItemHeight < tsl::style::ListItemDefaultHeight;
         this->setBoundaries(kX0, this->getY(), kX1 - kX0, *explica ? kFila : mini ? kFilaMini : kFilaPagina);
@@ -234,6 +255,13 @@ public:
                           : f.m_hasCustomValueColor ? tono(this->m_customValueColor)
                           : this->m_value == ult::DROPDOWN_SYMBOL || (vacio && (!*explica || esAtajo)) || f.m_faint ? p.gris
                           : sel ? p.selTexto : p.acento;
+            if (marca >= 0) {
+                if (*explica) d.filaExplicada(y, this->m_text_clean, cn, explica, "", {}, "", seg, kDerecha0 - 34);
+                else d.filaPagina(y, h, this->m_text_clean, cn, "", {}, seg, kDerecha0 - 34);
+                d.redondel(kDerecha0 - 22, cy, marca || enCurso || fallo,
+                           enCurso ? tono(tsl::s2RadioInprogressColor) : fallo ? tono(tsl::invalidTextColor) : p.acento, sel ? p.sel : p.fondo);
+                return;
+            }
             const std::string& valor = enCurso ? ult::THROBBER_SYMBOLS[(ahora / 166'000'000ULL) % ult::THROBBER_SYMBOLS.size()] : this->m_value;
             if (!*explica) d.filaPagina(y, h, this->m_text_clean, cn, valor, cv, seg);
             else {
@@ -248,6 +276,15 @@ public:
 using ListItem       = Vestida<tsl::elm::ListItem>;
 using SilentListItem = Vestida<tsl::elm::SilentListItem>;
 using ToggleListItem = Vestida<tsl::elm::ToggleListItem>;
+
+// Fila de un paquete con ;linea= (para qué sirve) o ;marcado= (redondel de elegir uno)
+class FilaPaquete : public Vestida<tsl::elm::ListItem> {
+public:
+    FilaPaquete(const std::string& texto, const std::string& valor, bool mini, const std::string& linea, int marcada)
+        : Vestida(texto, valor, mini), m_linea(traduce(linea)) { explica = m_linea.c_str(); marca = marcada; }
+private:
+    std::string m_linea;
+};
 using DummyListItem  = tsl::elm::DummyListItem;                 // no se ve
 
 template <class B> class Deslizador : public B {

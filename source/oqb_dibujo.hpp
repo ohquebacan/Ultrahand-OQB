@@ -388,6 +388,13 @@ public:
         texto(Letra::Media, 18, 31, y + 81, b, p.gris, 386);
     }
 
+    // Tarjeta con unas líneas de texto, la primera más clara; ocupa altoNota(n)
+    static constexpr int altoNota(int n) { return n * 26 + 40; }
+    void nota(int y, const std::vector<std::string>& lineas) {
+        redondo(24, y + 12, 400, int(lineas.size()) * 26 + 22, 14, p.panel);
+        for (size_t i = 0; i < lineas.size(); ++i) texto(Letra::Media, 18, 40, y + 36 + int(i) * 26, lineas[i], i ? p.gris : p.texto, 368);
+    }
+
     void difumina() {                                        // lo que sigue por debajo del pie
         for (int i = 0; i < 44; ++i) {
             const int a = (i * 15 + 22) / 44;

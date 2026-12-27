@@ -26,7 +26,7 @@ struct Textos {
     const char *ocultos, *ocultosOverlays, *ocultosPaquetes, *volver, *ocultar, *cancelar, *controles, *controlesDesc;
     const char *vacio, *vacio1, *vacio2;
     const char *sinJuego, *juegoAbierto, *sdLibre, *memoriaLibre, *conectado, *sinRed, *otrosOverlays, *acerca, *reiniciarEn, *reiniciarEnDato, *fijarJuego;
-    const char *mantenA, *ninguno, *temas, *atajoBotones, *internaLibre, *datosTecnicos, *chipMemoria, *cerrarAviso;
+    const char *mantenA, *ninguno, *temas, *atajoBotones, *internaLibre, *datosTecnicos, *chipMemoria, *cerrarAviso, *sonPara;
     const char* paqueteRaiz;                // el package.ini de fábrica: la pestaña Controles
 };
 
@@ -37,7 +37,7 @@ inline const Textos& textos(bool es) {
         "Controles", "Brillo, volumen, apagar y más",
         "No hay nada instalado", "Copia tus overlays en la carpeta", "/switch/.overlays de la tarjeta SD.",
         "Sin juego abierto", "Juego abierto", "SD libre", "Memoria libre", "Conectado", "Sin red", "En otros overlays", "Acerca de", "Reiniciar en…", "Hekate y más", "Fijar en este juego",
-        "Mantén A", "Ninguno", "Temas", "Atajo de botones", "Interna libre", "Datos técnicos", "Chip de RAM", "Pulsa el botón - o tócalo",
+        "Mantén A", "Ninguno", "Temas", "Atajo de botones", "Interna libre", "Datos técnicos", "Chip de RAM", "Pulsa el botón - o tócalo", "Son para tu consola: ",
         "[Pantalla y sonido]\n[Brillo]\n;mode=trackbar\n;device_state=handheld\n;units=%\n;on_every_tick=true\n;value={backlight}\nbacklight {value}\n\n"
         "[Volumen]\n;mode=trackbar\n;device_state=handheld\n;units=%\n;on_every_tick=true\n;value={volume}\nvolume {value}\n\n"
         "[Modo avión]\n;mode=toggle\n;toggle_state_condition=matching_val {airplane_state} on\non:\nairplane on\noff:\nairplane off\n\n"
@@ -52,7 +52,7 @@ inline const Textos& textos(bool es) {
         "Controls", "Brightness, volume, power and more",
         "Nothing is installed", "Copy your overlays to the folder", "/switch/.overlays on the SD card.",
         "No game open", "Game open", "SD free", "Free memory", "Connected", "Offline", "In other overlays", "About", "Reboot To…", "Hekate and more", "Pin in this game",
-        "Hold A", "None", "Themes", "Key Combo", "Internal free", "Technical data", "RAM chip", "Press the - button or tap it",
+        "Hold A", "None", "Themes", "Key Combo", "Internal free", "Technical data", "RAM chip", "Press the - button or tap it", "For your console: ",
         "[Screen and sound]\n[Brightness]\n;mode=trackbar\n;device_state=handheld\n;units=%\n;on_every_tick=true\n;value={backlight}\nbacklight {value}\n\n"
         "[Volume]\n;mode=trackbar\n;device_state=handheld\n;units=%\n;on_every_tick=true\n;value={volume}\nvolume {value}\n\n"
         "[Airplane Mode]\n;mode=toggle\n;toggle_state_condition=matching_val {airplane_state} on\non:\nairplane on\noff:\nairplane off\n\n"
@@ -171,6 +171,7 @@ inline Ficha ficha(const std::string& nombre, bool es, const std::map<std::strin
         { "sys-clk",          "Velocidad de la consola",    "Console speed" },
         { "sys-clk-oc",       "Velocidad de la consola",    "Console speed" },
         { "horizon oc",       "Velocidad de la consola",    "Console speed" },
+        { "perfiles oqb horizon oc", "Más velocidad o más batería", "More speed or more battery" },
         { "fpslocker",        "Límite de FPS",              "FPS limit" },
         { "nx-fancontrol",    "Ventilador",                 "Fan" },
         { "reversenx-rt",     "Modo portátil o TV",         "Handheld or TV mode" },

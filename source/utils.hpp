@@ -5137,6 +5137,32 @@ static bool rebootToPayloadFile(const std::string& payloadPath, bool freshIni) {
     return rebootToHekateConfig(iniConfigList, fileName, true);
 }
 
+// Horizon-OC vuelve a leer un perfil solo si la fecha de su archivo es otra, y en la tarjeta SD
+// esa fecha avanza de 2 en 2 segundos: dos perfiles elegidos muy seguidos tendrían la misma y el
+// segundo no se aplicaría. Reescribe `nuevo` hasta que su fecha no sea la de `viejo` ni la última puesta.
+static bool ponOtraFecha(const std::string& nuevo, const std::string& viejo) {
+    static time_t ultima = 0;
+    const auto fecha = [](const std::string& f) { struct stat st; return stat(f.c_str(), &st) == 0 ? st.st_mtime : time_t(0); };
+    const time_t vieja = fecha(viejo);
+    for (int i = 0; i < 16; ++i) {
+        const time_t f = fecha(nuevo);
+        if (!f || (f != vieja && f != ultima)) { ultima = f; return true; }
+        svcSleepThread(250'000'000);
+        std::string texto;
+        FILE* a = fopen(nuevo.c_str(), "rb");
+        if (!a) return false;
+        char b[512];
+        for (size_t n; (n = fread(b, 1, sizeof(b), a)) > 0;) texto.append(b, n);
+        fclose(a);
+        remove(nuevo.c_str());
+        a = fopen(nuevo.c_str(), "wb");
+        if (!a) return false;
+        const bool bien = fwrite(texto.data(), 1, texto.size(), a) == texto.size();
+        if (fclose(a) != 0 || !bien) return false;
+    }
+    return true;
+}
+
 void processCommand(const std::vector<std::string>& cmd, const std::string& packagePath = {}, const std::string& selectedCommand = {}) {
     noteOverlayFolderCommand(cmd);
     const std::string& commandName = cmd[0];
@@ -5643,6 +5669,11 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
             break;
             
         case 'o':
+            // oqb_otra_fecha <archivo nuevo> <archivo que va a reemplazar>
+            if (cmdSize >= 3 && commandName == "oqb_otra_fecha") {
+                if (!ponOtraFecha(getCmdPath(cmd, 1, packagePath), getCmdPath(cmd, 2, packagePath))) setCommandFailed();
+                return;
+            }
             if (commandName == "open") {
                 if (cmdSize >= 2) {
                     std::string overlayPath = getUnquoted(cmd, 1);
@@ -5986,6 +6017,7 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 //   matching_hex_val_custom <path> <ascii_pattern> <offset> <hex>
 //   matching_ini_val      <path> <section> <key> <value>
 //   matching_val          <value> <value>
+//   oqb_es_lite           (solo en Ultrahand OQB; en el original da siempre false, y con ! true)
 //
 // matching_hex_val_custom resolves <offset> relative to the file offset of
 // <ascii_pattern> (e.g. "CUST"), via the same magic-scan + hexSumCache that
@@ -6304,6 +6336,7 @@ inline bool evaluateMenuCondition(std::string condition, const std::string& pack
         const std::string expected = remainder();
         return negate ^ (value == expected);
     }
+    if (mode == "oqb_es_lite") return negate ^ (std::string_view(oqb::modelo()) == "Lite");
     return negate ^ false;
 }
 

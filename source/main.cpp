@@ -140,6 +140,11 @@ constexpr std::string_view HOLD_PATTERN = ";hold=";
 constexpr std::string_view VISIBILITY_CONDITION_PATTERN = ";visibility_condition=";
 constexpr std::string_view TOGGLE_STATE_CONDITION_PATTERN = ";toggle_state_condition=";
 
+// De Ultrahand OQB (el original las ignora)
+constexpr std::string_view OQB_PIEZA = ";oqb=";         // una tabla dibujada con nuestro diseño (oqb::ponPieza)
+constexpr std::string_view OQB_LINEA = ";linea=";       // para qué sirve la fila, debajo de su nombre
+constexpr std::string_view OQB_MARCADO = ";marcado=";   // condición: redondel lleno si se cumple, vacío si no
+
 constexpr std::string_view MINI_PATTERN = ";mini=";
 constexpr std::string_view SELECTION_MINI_PATTERN = ";selection_mini=";
 
@@ -5932,6 +5937,8 @@ bool drawCommandsMenu(
         bool trackbarShowLabel = true;   // ;show_label=
         bool toggleStateConditionSet = false;
         bool toggleStateConditionResult = false;
+        std::string oqbPieza, oqbLinea;
+        int oqbMarca = -1;
 
         if (drawLocation.empty() || (currentPage == drawLocation) || (optionName.front() == '@')) {
             
@@ -6282,6 +6289,12 @@ bool drawCommandsMenu(
                                     continue;
                                 }
                                 if (parseBoolFlag(commandName, MINI_PATTERN, isMini)) continue;
+                                if (commandName.compare(0, OQB_MARCADO.size(), OQB_MARCADO) == 0) {
+                                    std::string conditionStr = commandName.substr(OQB_MARCADO.size());
+                                    appendConditionArgs(conditionStr, cmd);
+                                    oqbMarca = evaluateMenuCondition(conditionStr, packagePath);
+                                    continue;
+                                }
                                 if (commandName.compare(0, MIN_VALUE_PATTERN_LEN, MIN_VALUE_PATTERN) == 0) {
                                     minValue = ult::stoi(commandName.substr(MIN_VALUE_PATTERN_LEN));
                                     continue;
@@ -6374,6 +6387,17 @@ bool drawCommandsMenu(
                                 if (parseBoolFlag(commandName, BORDER_PATTERN, tableDrawBorder)) continue;
                                 break;
                                 
+                            case 'l':
+                                if (commandName.compare(0, OQB_LINEA.size(), OQB_LINEA) == 0) {
+                                    oqbLinea = commandName.substr(OQB_LINEA.size());
+                                    for (size_t j = 1; j < cmd.size(); ++j) {
+                                        if (!oqbLinea.empty()) oqbLinea += ' ';
+                                        oqbLinea += cmd[j];
+                                    }
+                                    continue;
+                                }
+                                break;
+
                             case 'e':
                                 if (commandName.compare(0, END_GAP_PATTERN_LEN, END_GAP_PATTERN) == 0) {
                                     tableEndGap = ult::stoi(commandName.substr(END_GAP_PATTERN_LEN));
@@ -6387,6 +6411,10 @@ bool drawCommandsMenu(
                                     continue;
                                 }
                                 if (parseBoolFlag(commandName, ON_EVERY_TICK_PATTERN, onEveryTick)) continue;
+                                if (commandName.compare(0, OQB_PIEZA.size(), OQB_PIEZA) == 0) {
+                                    oqbPieza = commandName.substr(OQB_PIEZA.size());
+                                    continue;
+                                }
                                 break;
                                 
                             case 'i':
@@ -6608,6 +6636,11 @@ bool drawCommandsMenu(
                     commandMode.compare(commandMode.size() - 8, 8, "trackbar") == 0)
                     trackbarStart = resolveMenuValue(trackbarValue, commands, trackbarValueAt, packagePath);
 
+                if (commandMode == TABLE_STR && !oqbPieza.empty()) {
+                    oqb::ponPieza(list, oqbPieza, tableData);
+                    tableData.clear();
+                    continue;
+                }
                 if (commandMode == TABLE_STR) {
                     if (useHeaderIndent) {
                         tableColumnOffset = 164;
@@ -6955,7 +6988,8 @@ bool drawCommandsMenu(
                     if (commandMode == DEFAULT_STR  || commandMode == SLOT_STR || commandMode == OPTION_STR) { // for handiling toggles
                         cleanOptionName = optionName;
 
-                        tsl::elm::ListItem* listItem = new oqb::ListItem(cleanOptionName, "", isMini);
+                        tsl::elm::ListItem* listItem = oqbLinea.empty() && oqbMarca < 0 ? new oqb::ListItem(cleanOptionName, "", isMini)
+                                                     : new oqb::FilaPaquete(cleanOptionName, "", isMini, oqbLinea, oqbMarca);
                         listItem->enableShortHoldKey();
                         listItem->m_shortHoldKey = SCRIPT_KEY;
 
@@ -7187,7 +7221,20 @@ private:
     std::string packageIniPath;
     std::string packageConfigIniPath;
 
+    // OQB: si la página lleva la tarjeta del juego, con qué juego se armó y cuándo se miró
+    bool conTarjeta = false;
+    u64 juegoPagina = 0, juegoMirado = 0;
+
 public:
+    // La página de un juego se arma de nuevo si se abre, se cierra o se cambia el juego
+    virtual void update() override {
+        if (!conTarjeta || runningInterpreter.load(std::memory_order_acquire)) return;
+        const u64 ahora = ult::nowNs();
+        if (ahora - juegoMirado < 500'000'000ULL) return;
+        juegoMirado = ahora;
+        if (oqb::Datos::idJuego() != juegoPagina) refreshPage.store(true, std::memory_order_release);
+    }
+
     // Scroll memory: one place per package page and submenu
     size_t pageKey() const override { return pageKeyOf(packagePath, dropdownSection, currentPage); }
 
@@ -7300,10 +7347,13 @@ public:
         const bool showWidget = (!packageHeader.show_widget.empty() && packageHeader.show_widget == TRUE_STR);
         
         std::string pageLeftName, pageRightName;
+        oqb::tarjetaPuesta = false;
+        juegoPagina = oqb::Datos::idJuego();
         bool noClickableItems = drawCommandsMenu(list, packageIniPath, packageConfigIniPath, packageHeader, this->pageHeader, pageLeftName, pageRightName,
             this->packagePath, this->currentPage, this->packageName, this->dropdownSection, this->nestedLayer,
             this->pathPattern, this->pathPatternOn, this->pathPatternOff, this->usingPages, true, showWidget
         );
+        list->conTarjeta = conTarjeta = oqb::tarjetaPuesta;
         
 
         if (nestedLayer == 0) {
@@ -7331,8 +7381,15 @@ public:
         if (packageHeader.color.empty())
             packageHeader.color = packageRootLayerColor;
 
+        // Los paquetes OQB: debajo del título, la versión y la marca; en la página derecha, el título
+        // es el de la página y debajo va el del paquete
+        const bool deOqb = packageHeader.creator == "OH! QUÉ BACÁN" && nestedLayer == 0 && dropdownSection.empty();
+        const bool aLaDerecha = deOqb && usingPages && currentPage == RIGHT_STR;
+
         auto* rootFrame = new oqb::Pagina(
+           aLaDerecha ? oqb::traduce(pageRightName) :
            (!packageHeader.title.empty()) ? packageHeader.title : (!packageRootLayerTitle.empty() ? packageRootLayerTitle : getNameFromPath(packagePath)),
+           aLaDerecha ? packageHeader.title : deOqb ? packageHeader.version + "  " + packageHeader.creator :
            ((!pageHeader.empty() && packageHeader.show_version != TRUE_STR) ? pageHeader: (packageHeader.version != "" ? (!packageRootLayerVersion.empty() ? packageRootLayerVersion : packageHeader.version) + " "+DIVIDER_SYMBOL+" Ultrahand Package" : "Ultrahand Package")),
            noClickableItems,
            "",
