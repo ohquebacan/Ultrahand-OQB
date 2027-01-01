@@ -82,6 +82,7 @@ private:
     void leeTarjeta() {
         const auto& t = tx();
         if (miraJuego()) {
+            bool alguna = false;
             datos = { Dato{ "CPU", "-" }, Dato{ "GPU", "-" }, Dato{ "RAM", "-" } };
             if (R_SUCCEEDED(clkrstInitialize())) {
                 static constexpr PcvModuleId M[] = { PcvModuleId_CpuBus, PcvModuleId_GPU, PcvModuleId_EMC };
@@ -89,15 +90,16 @@ private:
                     ClkrstSession s;
                     if (R_FAILED(clkrstOpenSession(&s, M[i], 3))) continue;
                     u32 hz = 0;
-                    if (R_SUCCEEDED(clkrstGetClockRate(&s, &hz)) && hz) datos[i].valor = std::to_string((hz + 500'000) / 1'000'000) + " MHz";
+                    if (R_SUCCEEDED(clkrstGetClockRate(&s, &hz)) && hz) { datos[i].valor = std::to_string((hz + 500'000) / 1'000'000) + " MHz"; alguna = true; }
                     clkrstCloseSession(&s);
                 }
                 clkrstExit();
             }
-            return;
+            if (alguna) return;                 // si la consola no da ninguna, lo de cuando no hay juego
+        } else {
+            juego = t.sinJuego;
+            m_titulo = 0;
         }
-        juego = t.sinJuego;
-        m_titulo = 0;
         if (m_sd.empty()) {
             s64 libre = 0;
             FsFileSystem* sd = fsdevGetDeviceFileSystem("sdmc");

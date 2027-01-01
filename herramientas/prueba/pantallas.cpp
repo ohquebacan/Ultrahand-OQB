@@ -11,18 +11,30 @@
 #include <fstream>
 #include <map>
 using namespace oqb;
+// FINO=1 en el entorno: como Switch 2, a 672 x 1080 con las mismas medidas
+static const bool kFino = std::getenv("FINO") != nullptr;
+static const int kW = kFino ? kAncho * 3 / 2 : kAncho, kH = kFino ? kAlto * 3 / 2 : kAlto;
 struct Lienzo {
-    Tono f[kAlto][kAncho]; std::array<int, 4> z{0, kAlto, 0, kAncho}; std::vector<std::array<int, 4>> pila;
+    Tono f[kAlto * 3 / 2][kAncho * 3 / 2]; std::array<int, 4> z{0, kH, 0, kW}; std::vector<std::array<int, 4>> pila;
+    static inline int hondo = 0;
+    static bool fino() { return kFino && !hondo; }
+    static int fx(int v) { return (v * 3) >> 1; }
+    static int fy(int v) { return (v * 3) >> 1; }
+    struct Real { const bool si = fino(); Real() { hondo += si; } ~Real() { hondo -= si; } Real(const Real&) = delete; };
+    static Real real() { return Real(); }
+    static void tramo(int& p, int& n) { const int a = fx(p), b = n > 0 && n <= 2 ? a + (n * 3 + 1) / 2 : fx(p + n); p = a; n = b - a; }
     static int m(int a, int b, int t) { return (a * (15 - t) + b * t + 7) / 15; }
     void pixel(int x, int y, Tono c, int a) {
+        if (fino()) { const Real g; for (int j = fy(y); j < fy(y + 1); ++j) for (int i = fx(x); i < fx(x + 1); ++i) pixel(i, j, c, a); return; }
         if (x < z[2] || x >= z[3] || y < z[0] || y >= z[1]) return;
         Tono& d = f[y][x]; d = { uint8_t(m(d.r,c.r,a)), uint8_t(m(d.g,c.g,a)), uint8_t(m(d.b,c.b,a)) };
     }
-    void rect(int x, int y, int w, int h, Tono c) { for (int j = y; j < y + h; ++j) for (int i = x; i < x + w; ++i) pixel(i, j, c, 15); }
+    void rect(int x, int y, int w, int h, Tono c) { const bool es = fino(); if (es) { tramo(x, w); tramo(y, h); } const Real g; for (int j = y; j < y + h; ++j) for (int i = x; i < x + w; ++i) pixel(i, j, c, 15); }
     int otro(uint32_t, int px, int, int, Tono, bool) { return px / 2; }
-    void recorta(int a, int b, int c = 0, int d = kAncho) { pila.push_back(z); z = { std::max(a, z[0]), std::min(b, z[1]), std::max(c, z[2]), std::min(d, z[3]) }; }
+    void recorta(int a, int b, int c = 0, int d = kAncho) { pila.push_back(z); if (kFino) { a = fy(a); b = fy(b); c = fx(c); d = fx(d); } z = { std::max(a, z[0]), std::min(b, z[1]), std::max(c, z[2]), std::min(d, z[3]) }; }
     void suelta() { z = pila.back(); pila.pop_back(); }
 };
+#define ULTRAHAND_OUNCE_BACKEND 1   // también los textos que solo salen en Switch 2
 // Los nombres: en español los de oqb_espanol.hpp; en inglés, los de la tabla de Ultrahand
 static std::string nombre(const char* var, bool es) {
     #define ES(v, t) { #v, t },
@@ -63,7 +75,7 @@ static void ajustes(Lienzo& l, Dibujo<Lienzo>& d, const Paleta& p, const std::st
         sec(N("UI_SETTINGS")); fila(N("THEME"), "themeMenu", "Miami"); fila(N("SOUNDS"), "soundsMenu", N("DEFAULT")); fila(N("WALLPAPER"), "wallpaperMenu", t.ninguno); fila(N("FROSTED_GLASS"), "glassMenu");
         fila(N("WIDGET"), "widgetMenu"); fila(N("MISCELLANEOUS"), "miscMenu");
     } else if (m == "mas") {
-        sec(N("INPUT_SETTINGS")); fila(N("LAUNCH_COMBOS"), "launch_combos", "", 1); fila(N("SWIPE_TO_OPEN"), "swipe_to_open", "", 1); fila(N("HOME_SHORTCUT"), "home_shortcut", "", 1); fila(N("STICK_NAVIGATION"), "stick_navigation", "", 1);
+        sec(N("INPUT_SETTINGS")); fila(N("LAUNCH_COMBOS"), "launch_combos", "", 1); fila(N("SWIPE_TO_OPEN"), "swipe_to_open", "", 1); if (kFino) fila(N("HOLD_C_TO_OPEN"), "ounce_chat_hold_ms", "", 1); fila(N("HOME_SHORTCUT"), "home_shortcut", "", 1); fila(N("STICK_NAVIGATION"), "stick_navigation", "", 1);
         fila(N("BUTTON_HAPTICS"), "button_haptics", "", 0); fila(N("TOUCH_HAPTICS"), "touch_haptics", "", 1); barra(N("HOLD_DURATION"), "hold_duration", "2.0 s", 3 / 9.f, 10);
         sec(N("MENU_SETTINGS")); fila(N("RIGHT_SIDE_MODE"), "right_alignment", "", 0); fila(N("SHOW_HIDDEN"), "hide_hidden", "", 1); fila(N("SHOW_DELETE"), "hide_delete", "", 1); fila(N("SHOW_UNSUPPORTED"), "hide_unsupported", "", 1);
         sec(N("FEATURE_SETTINGS")); fila(N("OPAQUE_SCREENSHOTS"), "opaque_screenshots", "", 1); fila(N("NTP_SYNC_DOWNLOADS"), "auto_ntp_sync", "", 1); fila(N("MASTER_VOLUME"), "master_volume_mode", N("BOTH"));
@@ -87,8 +99,8 @@ static void ajustes(Lienzo& l, Dibujo<Lienzo>& d, const Paleta& p, const std::st
         fila(N("LAUNCH_ARGUMENTS"), "use_launch_args", "", 0); fila(N("LAUNCH_MODES"), "modes"); fila(N("FORCE_AMS110_SUPPORT"), "force_support", "", 0); fila(N("OPTIONS"), "options"); fila(N("USER_GUIDE"), "hide_user_guide", "", 1);
         fila(N("QUICK_LAUNCH"), "use_quick_launch", "", 0); fila(N("BOOT_COMMANDS"), "use_boot_package", "", 1); fila(N("EXIT_COMMANDS"), "use_exit_package", "", 1); fila(N("ERROR_LOGGING"), "use_logging", "", 0); fila(N("HIDE_PACKAGE"), "hide", "", 0); fila(N("DELETE_PACKAGE"), "eliminar", A, -1, true);
     } else if (m == "sistema") {
-        pie.push_back({kDerecha, N("TOOLS")}); sec(N("DEVICE_INFO")); datos({ {N("FIRMWARE"), "23.6.0"}, {"Atmosphère", "1.12.3"}, {"hekate", "6.5.2"}, {N("LOCAL_IP"), "192.168.1.20"} });
-        datos({ {N("MODEL"), "Lite (Mariko)"}, {N("MEMORY"), "4 GB"}, {N("STORAGE"), "emuMMC"}, {t.internaLibre, "12.4 GB"}, {t.sdLibre, "48.2 GB"} });
+        pie.push_back({kDerecha, N("TOOLS")}); sec(N("DEVICE_INFO")); if (kFino) datos({ {N("FIRMWARE"), "23.0.1"}, {"kaiHEN", "1.0.0"}, {N("LOCAL_IP"), "192.168.1.20"} }); else datos({ {N("FIRMWARE"), "23.6.0"}, {"Atmosphère", "1.12.3"}, {"hekate", "6.5.2"}, {N("LOCAL_IP"), "192.168.1.20"} });
+        datos({ {N("MODEL"), kFino ? "Switch 2" : "Lite (Mariko)"}, {N("MEMORY"), kFino ? "12 GB" : "4 GB"}, {N("STORAGE"), "emuMMC"}, {t.internaLibre, "12.4 GB"}, {t.sdLibre, "48.2 GB"} });
         sec(N("SYSTEM_RAM"), "4.3 MB " + N("FREE")); barra(N("OVERLAY_MEMORY"), "overlay_memory", "8 MB", 2 / 3.f, 4); fila(N("EXIT_OVERLAY_SYSTEM"), "exit_overlays", A, -1, true);
     } else if (m == "herramientas") {
         pie.push_back({kIzquierda, N("SYSTEM")}); sec(N("TOOLS")); fila(N("RESTORE_DEFAULTS"), "restore_defaults", A, -1, true); fila(N("RESTORE_ROOT_PKG"), "restore_root", A, -1, true);
@@ -145,7 +157,7 @@ int main(int n, char** v) {
         sec("Pantalla y sonido"); barra("Brillo", "80 %", .8f, 0, true, false); barra("Volumen", "60 %", .6f, 0, false, false);
         d.filaPagina(y, kFilaPagina, "Modo avión", p.texto, "", {}, 0, kDerecha0 - 58); d.interruptor(kDerecha0 - 44, y + kFilaPagina / 2, false, false); y += kFilaPagina;
         sec("Energía"); dato("Reposo", "", false);
-        d.filaPagina(y, kFilaPagina, "Reiniciar en…", p.texto, "Hekate y más", p.gris, 0); y += kFilaPagina;
+        d.filaPagina(y, kFilaPagina, kFino ? "Reiniciar" : "Reiniciar en…", p.texto, kFino ? "" : "Hekate y más", p.gris, 0); y += kFilaPagina;
         d.filaPagina(y, kFilaPagina, "Apagar", p.texto, "Mantén A", p.gris, 0); y += kFilaPagina;
     } else if (m == "tema") {
         sec("Theme"); redon("default", "", false, false); redon("Verde OQB", "", true, true); redon("Ambar", "", false, false); redon("es", "Español", false, false);
@@ -161,5 +173,5 @@ int main(int n, char** v) {
     if (fij || m == "inicio" || m == "sinjuego" || m == "paquetes") b.push_back({'Y', "Opciones"}); if (m == "tema") b.push_back({kDerecha, "Settings"});
     d.pie(b);
     }
-    FILE* o = std::fopen(v[2], "wb"); for (auto& r : l.f) for (auto& c : r) { const unsigned char k[3] = { (unsigned char)(c.r * 17), (unsigned char)(c.g * 17), (unsigned char)(c.b * 17) }; std::fwrite(k, 1, 3, o); } std::fclose(o);
+    FILE* o = std::fopen(v[2], "wb"); for (int j = 0; j < kH; ++j) for (int i = 0; i < kW; ++i) { const auto& c = l.f[j][i]; const unsigned char k[3] = { (unsigned char)(c.r * 17), (unsigned char)(c.g * 17), (unsigned char)(c.b * 17) }; std::fwrite(k, 1, 3, o); } std::fclose(o);
 }

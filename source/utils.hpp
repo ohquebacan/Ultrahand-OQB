@@ -13,7 +13,7 @@
  *   of the project's documentation and must remain intact.
  *
  *  Licensed under GPLv2
- *  Copyright (c) 2023-2026 ppkantorski
+ *  Copyright (c) 2023-2027 ppkantorski
  ********************************************************************************/
 // Modificado por OH! QUÉ BACÁN (OQB), diciembre de 2026: diseño propio. Ver README.md
 
@@ -21,8 +21,10 @@
 #include <ultra.hpp>
 #include <tesla.hpp>
 #include <switch.h>
+#if !defined(__SWITCH2__)   // (Switch 1's hekate / payload reboots: none on Switch 2)
 #include <payload.hpp> // Studious Pancake
 #include <util.hpp> // Studious Pancake
+#endif
 
 #include <stdio.h>
 #include <zlib.h>   // crc32 (crc32File)
@@ -36,6 +38,7 @@
 using namespace ult;
 
 static std::atomic<bool> abortCommand(false);
+static std::atomic<bool> commandsCancelled(false);   // the user cancelled the commands (see runPowerOffCommands)
 static std::atomic<bool> triggerExit(false);
 
 std::atomic<bool> exitingUltrahand{false};
@@ -59,12 +62,110 @@ std::atomic<bool> goBackAfter{false};
 std::atomic<bool> refreshReturnAfter{false};
 std::atomic<bool> triggerReturnToPackages{false};
 
+#ifdef __SWITCH2__
+std::atomic<bool> usingErista{false};
+std::atomic<bool> usingMariko{false};
+#else
 std::atomic<bool> usingErista{util::IsErista()};
 std::atomic<bool> usingMariko{util::IsMariko()};
+#endif
+
+// Whether one ;system= value names this console: nx (Switch 1), ounce (Switch 2),
+// erista or mariko (Switch 1 models). -1 for a value that is not one of these.
+inline int systemValueMatches(std::string_view value) {
+    auto is = [&](std::string_view name) {
+        if (value.size() != name.size()) return false;
+        for (size_t i = 0; i < name.size(); ++i)
+            if ((value[i] | 0x20) != name[i]) return false;
+        return true;
+    };
+#ifdef __SWITCH2__
+    constexpr bool onSwitch2 = true;
+#else
+    constexpr bool onSwitch2 = false;
+#endif
+    if (is("nx"))     return !onSwitch2;
+    if (is("ounce"))  return onSwitch2;
+    if (is("erista")) return usingErista.load(std::memory_order_relaxed);
+    if (is("mariko")) return usingMariko.load(std::memory_order_relaxed);
+    return -1;
+}
+
+// Whether a ;system= list allows this console. Values are separated by commas,
+// with or without spaces, and each can be negated with '!'. The list passes when
+// one of its plain values matches (or it has none) and none of its negated values
+// do: "nx, !erista" is Mariko only, "mariko, ounce" is Mariko or Switch 2. Empty
+// and unknown values are ignored, so a list without a known value allows all.
+inline bool systemMatches(std::string_view list) {
+    // Spaces, tabs and quotes around a value are not part of it
+    const auto trim = [](std::string_view& v) {
+        const auto pad = [](char c) { return c == ' ' || c == '\t' || c == '"' || c == '\''; };
+        while (!v.empty() && pad(v.front())) v.remove_prefix(1);
+        while (!v.empty() && pad(v.back())) v.remove_suffix(1);
+    };
+    bool hasPlain = false, plainMatched = false;
+    size_t pos = 0;
+    while (pos <= list.size()) {
+        size_t comma = list.find(',', pos);
+        if (comma == std::string_view::npos) comma = list.size();
+        std::string_view value = list.substr(pos, comma - pos);
+        pos = comma + 1;
+
+        trim(value);
+        const bool negated = !value.empty() && value.front() == '!';
+        if (negated) {
+            value.remove_prefix(1);
+            trim(value);
+        }
+
+        const int matched = systemValueMatches(value);
+        if (matched < 0) continue;
+        if (negated) {
+            if (matched) return false;
+        } else {
+            hasPlain = true;
+            plainMatched = plainMatched || matched;
+        }
+    }
+    return !hasPlain || plainMatched;
+}
+
+// A system block marker in a command list ("erista:", "mariko:", "nx:", "ounce:"):
+// -1 when the line is not one, otherwise whether the block applies to this console.
+inline int systemBlockMarker(const std::string& line) {
+    if (line.size() < 3 || line.back() != ':') return -1;
+    return systemValueMatches(std::string_view(line).substr(0, line.size() - 1));
+}
 
 // Device info globals
-static char amsVersion[12];
+static char amsVersion[12];   // "" on Switch 2 (no Atmosphere): no ;ams_version= check passes
 static char hosVersion[12];
+#ifdef __SWITCH2__
+static char kaihenVersion[24];   // kaiHEN's release (sdmc:/kaihen/system.json), "" if unknown
+
+// kaiHEN writes its release version as the first "version" in sdmc:/kaihen/system.json
+// (release/system-manifest.sh), e.g. "20261201.1".
+static void readKaihenVersion(char* out, size_t outSize) {
+    out[0] = '\0';
+    FILE* f = std::fopen("sdmc:/kaihen/system.json", "rb");
+    if (!f) return;
+    char buf[512];
+    const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+    std::fclose(f);
+    buf[n] = '\0';
+    const char* p = std::strstr(buf, "\"version\"");
+    if (!p) return;
+    p = std::strchr(p + 9, ':');
+    if (!p) return;
+    p = std::strchr(p, '"');
+    if (!p) return;
+    ++p;
+    size_t i = 0;
+    while (p[i] && p[i] != '"' && i + 1 < outSize) { out[i] = p[i]; ++i; }
+    if (p[i] != '"') { out[0] = '\0'; return; }   // (cut off: unknown)
+    out[i] = '\0';
+}
+#endif
 
 //static std::string memoryType;
 static std::string memoryVendor = UNAVAILABLE_SELECTION;
@@ -456,6 +557,11 @@ void writeFuseIni(const std::string& outputPath, const char* data = nullptr) {
 
 
 void fuseDumpToIni(const std::string& outputPath = FUSE_DATA_INI_PATH) {
+#ifdef __SWITCH2__
+    if (isFile(outputPath)) return;
+    writeFuseIni(outputPath);
+    return;
+#else
     if (isFile(outputPath)) return;
 
     u64 pid = 0;
@@ -504,6 +610,7 @@ void fuseDumpToIni(const std::string& outputPath = FUSE_DATA_INI_PATH) {
 
     svcCloseHandle(debug);
     writeFuseIni(outputPath);
+#endif
 }
 
 
@@ -755,10 +862,22 @@ const char* getStorageInfo(const std::string& storageType) {
     Result result;
 
     // Open the appropriate file system based on storage type
+    buffer[0] = '\0';   // ("" when it can't be read)
+#ifdef __SWITCH2__
+    // Internal storage (UFS): its user content storage, where software and saves go;
+    // the BIS partition as Switch 1 reads it if that is refused.
+    if (storageType == "emmc") {
+        result = fsOpenContentStorageFileSystem(&fs, FsContentStorageId_User);
+        if (R_FAILED(result))
+            result = fsOpenBisFileSystem(&fs, FsBisPartitionId_User, "");
+    } else if (storageType == "sdmc")
+        result = fsOpenSdCardFileSystem(&fs);
+#else
     if (storageType == "emmc")
         result = fsOpenBisFileSystem(&fs, FsBisPartitionId_User, "");
     else if (storageType == "sdmc")
         result = fsOpenContentStorageFileSystem(&fs, FsContentStorageId_SdCard);
+#endif
     else
         return buffer;
 
@@ -784,7 +903,8 @@ const char* getStorageInfo(const std::string& storageType) {
     const s64 usedSpace = totalSpace - freeSpace;
     const float usedSpaceGB = usedSpace / (1024.0f * 1024.0f * 1024.0f);
     const float totalSpaceGB = totalSpace / (1024.0f * 1024.0f * 1024.0f);
-    const int percentUsed = (totalSpace > 0) ? static_cast<int>((usedSpace * 100) / totalSpace) : 0;
+    // Rounded up: any use shows at least 1%
+    const int percentUsed = (totalSpace > 0) ? static_cast<int>((usedSpace * 100 + totalSpace - 1) / totalSpace) : 0;
 
     // Format the string with percentage
     snprintf(buffer, 64, "%.1f GB / %.1f GB (%d%%)", usedSpaceGB, totalSpaceGB, percentUsed);
@@ -795,7 +915,81 @@ const char* getStorageInfo(const std::string& storageType) {
 
 
 
+#ifdef __SWITCH2__
+// Switch 2 memory (every console: 12 GB LPDDR5X, 2 x 6 GB of SK hynix, Samsung or Micron). spl's
+// DRAM ID is 0 there, so the vendor (and with it the model) is inferred from the top memory (EMC) clock the system offers,
+// which follows the chips' rating: 3200 MHz Samsung, 3750 MHz Micron (LPDDR5X-7500), 4266 MHz
+// SK hynix (LPDDR5X-8533). The data rate is twice that clock (two transfers per cycle).
+//
+// Read once per launch, when the device info page or a {memory_vendor} placeholder first needs it:
+// clkrst is opened, asked, and closed at once (nothing held; on Switch 2 every lookup goes through
+// HEN's one SM session, so no session is kept from the system's other users). If clkrst is refused
+// or offers no rates, the size stays without a rate and the vendor and model unavailable.
+static void readSwitch2MemoryInfo() {
+    static std::atomic<bool> s_done{false};
+    static std::mutex s_lock;
+    if (s_done.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> guard(s_lock);
+    if (s_done.load(std::memory_order_relaxed)) return;
+
+    u32 topHz = 0;
+    if (R_SUCCEEDED(clkrstInitialize())) {
+        ClkrstSession emc{};
+        if (R_SUCCEEDED(clkrstOpenSession(&emc, PcvModuleId_EMC, 3))) {
+            u32 rates[32] = {};
+            s32 count = 0;
+            PcvClockRatesListType type{};
+            // (a Range list is {min, max}: its top is still the largest)
+            if (R_SUCCEEDED(clkrstGetPossibleClockRates(&emc, rates, 32, &type, &count)))
+                for (s32 i = 0; i < count && i < 32; ++i)
+                    topHz = std::max(topHz, rates[i]);
+            clkrstCloseSession(&emc);
+        }
+        clkrstExit();
+    }
+
+    if (topHz) {
+        const u32 mhz = (topHz + 500000u) / 1000000u;
+        // (LPDDR5X-8533's clock is 4266.5 MHz)
+        memorySize = "12 GB LPDDR5X " + ult::to_string(mhz == 4266u || mhz == 4267u ? 8533u : 2u * mhz) + " Mbps";
+        // Within 25 MHz of a known top clock (the vendor names as Switch 1's list spells them).
+        // Each vendor has one 6 GB LPDDR5X part on Switch 2 (switchbrew's Switch 2 hardware page;
+        // Micron's WT:B revision as iFixit's chip ID shows it), so the model follows the vendor.
+        static constexpr struct { u32 mhz; const char* vendor; const char* model; } kTops[] = {
+            { 3200, "Samsung", "K3KL2L20DM-JGCT"          },
+            { 3750, "Micron",  "MT62F768M64D4EK-026 WT:B" },
+            { 4200, "Hynix",   "H58GE6AK8BX107"           },
+            { 4266, "Hynix",   "H58GE6AK8BX107"           },
+        };
+        for (const auto& t : kTops)
+            if (mhz + 25u >= t.mhz && mhz <= t.mhz + 25u) {
+                memoryVendor = t.vendor;
+                memoryModel  = t.model;
+                break;
+            }
+    }
+    s_done.store(true, std::memory_order_release);
+}
+#endif
+
 void unpackDeviceInfo() {
+#ifdef __SWITCH2__
+    // No spl, Hekate or fuse access on Switch 2 (from okaihen's Ultrahand port).
+    SetSysFirmwareVersion fw{};
+    if (R_SUCCEEDED(setsysGetFirmwareVersion(&fw))) {
+        snprintf(hosVersion, sizeof(hosVersion), "%u.%u.%u", fw.major, fw.minor, fw.micro);
+    } else {
+        snprintf(hosVersion, sizeof(hosVersion), "20.x");
+    }
+    readKaihenVersion(kaihenVersion, sizeof(kaihenVersion));
+    usingEmunand = false;
+    hekateVersion = UNAVAILABLE_SELECTION;
+    const std::string ns2LoaderVer = getLoaderVersion();   // (its plugin header, else its loader info)
+    ovlloaderVersion = ns2LoaderVer.empty() ? UNAVAILABLE_SELECTION : ns2LoaderVer;
+    memorySize = "12 GB LPDDR5X";   // every Switch 2: 2 x 6 GB (SK hynix, Samsung or Micron)
+    is8GBEnabled = true;
+    return;
+#endif
     u64 packed_version;
     splGetConfig((SplConfigItem)2, &packed_version);
     getMemoryType(packed_version, memoryVendor, memoryModel, memorySize);   // unknown: left as they are
@@ -984,6 +1178,9 @@ static std::string resolveWildcardFromKnownPath(
  * the controllers.
  */
 [[gnu::noinline]] void powerOffAllControllers() {
+#ifdef __SWITCH2__
+    return;
+#else
     Result rc;
     static s32 g_connected_count = 0;
     static BtdrvAddress g_addresses[8] = {};
@@ -1018,6 +1215,7 @@ static std::string resolveWildcardFromKnownPath(
     
     // Exit Bluetooth manager
     btmExit();
+#endif
 }
 
 
@@ -1080,6 +1278,13 @@ constexpr Result ResultSuccess = MAKERESULT(0, 0);
 constexpr Result ResultParseError = MAKERESULT(OverlayLoaderModuleId, 1);
 constexpr uint32_t ULTR_SIGNATURE  = 0x52544C55; // "ULTR"
 
+// overlays.cache format version (Switch 2 flags differ, see getOverlayInfo)
+#ifdef __SWITCH2__
+constexpr uint32_t kOverlayCacheVersion = 3;
+#else
+constexpr uint32_t kOverlayCacheVersion = 1;
+#endif
+
 
 /**
  * @brief Retrieves overlay module information from a given file (ultra-optimized).
@@ -1134,11 +1339,16 @@ std::tuple<Result, std::string, std::string, bool, bool> getOverlayInfo(const st
         return {ResultParseError, "", "", false, false};
     }
 
+#ifdef __SWITCH2__
+    // Switch 2: compatibility comes from the ULTR2 signature below
+    bool usesNewLibNX = false;
+#else
     // --- Detect MOD0 LNY2 via shared helper (also used by usingLNY2 in tesla.cpp) ---
     const uint32_t mod0_rel    = *reinterpret_cast<const uint32_t*>(frontBuf + 0x4);
     const uint32_t text_offset = *reinterpret_cast<const uint32_t*>(frontBuf + 0x20);
     bool usesNewLibNX = detectLNY2FromBuffers(frontBuf, frontReadSize,
                                               text_offset, mod0_rel, fileSz, file);
+#endif
 
     free(frontBuf);
 
@@ -1164,6 +1374,16 @@ std::tuple<Result, std::string, std::string, bool, bool> getOverlayInfo(const st
         return {ResultParseError, "", "", false, usesNewLibNX};
     }
 
+#ifdef __SWITCH2__
+    // --- Check ULTR / ULTR2 signature (end of file) ---
+    // Switch 2: only ULTR2 overlays can run. ULTR overlays are still flagged as libultrahand
+    // so their version label keeps the libultrahand color.
+    char last5[5] = {};
+    const bool tailRead = fileSz >= 5 && fseek(file, -5, SEEK_END) == 0 &&
+                          fread(last5, 1, sizeof(last5), file) == sizeof(last5);
+    usesNewLibNX = tailRead && memcmp(last5, "ULTR2", 5) == 0;
+    const bool usingLibUltrahand = usesNewLibNX || (tailRead && memcmp(last5 + 1, "ULTR", 4) == 0);
+#else
     // --- Check ULTR signature (last 4 bytes of file) ---
     uint32_t last4 = 0;
     bool usingLibUltrahand = false;
@@ -1173,6 +1393,7 @@ std::tuple<Result, std::string, std::string, bool, bool> getOverlayInfo(const st
         usingLibUltrahand = (fread(&last4, sizeof(last4), 1, file) == 1) && 
                            (last4 == ULTR_SIGNATURE);
     }
+#endif
 
     fclose(file);
 
@@ -1225,8 +1446,7 @@ std::string getFirstSectionText(const std::vector<std::vector<std::string>>& tab
     std::string listFileSourcePath;
     std::string hexPath, iniPath, listString, listPath, jsonString, jsonPath;
     
-    bool inEristaSection = false;
-    bool inMarikoSection = false;
+    bool inSystemBlock = false, systemBlockMatches = false;   // (erista: / mariko: / nx: / ounce:)
     std::vector<std::string> lines;
     
     std::vector<std::string> cmd;
@@ -1239,19 +1459,13 @@ std::string getFirstSectionText(const std::vector<std::vector<std::string>>& tab
 
         const std::string& commandName = cmd[0];
 
-        if (commandName == "erista:") {
-            inEristaSection = true;
-            inMarikoSection = false;
-            continue;
-        } else if (commandName == "mariko:") {
-            inEristaSection = false;
-            inMarikoSection = true;
+        if (const int marker = systemBlockMarker(commandName); marker >= 0) {
+            inSystemBlock = true;
+            systemBlockMatches = marker;
             continue;
         }
 
-        if ((inEristaSection && !inMarikoSection && usingErista) ||
-            (!inEristaSection && inMarikoSection && usingMariko) ||
-            (!inEristaSection && !inMarikoSection)) {
+        if (!inSystemBlock || systemBlockMatches) {
 
             // Apply placeholder replacements if necessary
             applyPlaceholderReplacements(cmd, hexPath, iniPath, listString, listPath, jsonString, jsonPath, packagePath);
@@ -1436,24 +1650,19 @@ static bool buildTableDrawerLines(
 
         std::string listFileSourcePath;
         std::string hexPath, iniPath, listString, listPath, jsonString, jsonPath;
-        bool inErista = false, inMariko = false;
+        bool inSystemBlock = false, systemBlockMatches = false;
 
         for (const auto& cmds : tableData) {
             if (cmds.empty()) continue;
             const auto& name = cmds[0];
 
-            if (name == "erista:") {
-                inErista = true;
-                inMariko = false;
-                continue;
-            }
-            if (name == "mariko:") {
-                inErista = false;
-                inMariko = true;
+            if (const int marker = systemBlockMarker(name); marker >= 0) {
+                inSystemBlock = true;
+                systemBlockMatches = marker;
                 continue;
             }
 
-            if ((inErista && usingErista) || (inMariko && usingMariko) || (!inErista && !inMariko)) {
+            if (!inSystemBlock || systemBlockMatches) {
                 auto cmd = cmds;
 
                 if (applyPlaceholderReplacements(
@@ -1594,8 +1803,10 @@ void drawTable(
     bool useWrappedTextIndent        = false,
     const std::string& packagePath          = "",
     const std::string& bgColor              = DEFAULT_STR,
-    bool drawBorder                  = true
+    bool drawBorder                  = true,
+    bool headerBar                   = true    // with useHeaderIndent: the header's bar on the left
 ) {
+    const bool drawBar = useHeaderIndent && headerBar;
     // Prebuild initial buffers
     std::vector<std::string> cacheExpSec, cacheExpInfo;
     std::vector<s32>         cacheYOff;
@@ -1657,7 +1868,7 @@ void drawTable(
             }
 
             // Minimal branching, maximum cache efficiency
-            if (useHeaderIndent) {
+            if (drawBar) {
                 if (!ult::useSwitch2Style) renderer->drawRect(x-2 +5, y, 4, 22, renderer->aWithOpacity(tsl::headerSeparatorColor));
                 else renderer->drawRoundedRectSingleThreaded(x-2 +5, y, 4, 22, 1, renderer->aWithOpacity(tsl::headerSeparatorColor));
             }
@@ -1667,7 +1878,7 @@ void drawTable(
             const auto infoColor = (infoRaw);
             
             const size_t count = cacheExpSec.size();
-            const s32 baseX = (useHeaderIndent) ? x+12+5: x + 12 +1;
+            const s32 baseX = drawBar ? x+12+5: x + 12 +1;
 
             // ── Viewport culling ──────────────────────────────────────────────
             // TableDrawer::draw calls enableScissoring(0, 88, w, FramebufferHeight-163)
@@ -1767,7 +1978,8 @@ void addTable(
     const std::string&                     wrappingMode                = "none",
     const bool&                            useWrappedTextIndent        = false,
     const std::string&                     tableBgColor                = DEFAULT_STR,
-    const bool&                            tableDrawBorder             = true
+    const bool&                            tableDrawBorder             = true,
+    const bool&                            headerBar                   = true
 ) {
     std::vector<std::string> sectionLines, infoLines;
     drawTable(
@@ -1777,7 +1989,7 @@ void addTable(
         tableSectionTextColor, tableInfoTextColor, tableInfoTextHighlightColor,
         tableAlignment, hideTableBackground, useHeaderIndent,
         isPolling, isScrollable, wrappingMode, useWrappedTextIndent,
-        packagePath, tableBgColor, tableDrawBorder
+        packagePath, tableBgColor, tableDrawBorder, headerBar
     );
 }
 
@@ -1862,16 +2074,58 @@ void addPackageInfo(tsl::elm::List* list, const PackageHeader& packageHeader, co
 std::vector<u8> devImageData;
 constexpr s32 devImageWidth  = 121;
 constexpr s32 devImageHeight = 89;
-constexpr size_t devImageFrameSize = devImageWidth * devImageHeight * 2; // RGBA4444
+// The two pictures as loaded: devImageDrawW x devImageDrawH pixels (the drawing resolution, so
+// larger with HiDPI), RGBA8888 where the UI is drawn in it, else RGBA4444
+u32 devImageDrawW = devImageWidth, devImageDrawH = devImageHeight;
+size_t devImageFrameSize = 0;
 
 bool loadDevImages() {
     const std::string p1 = ASSETS_PATH + "ppkantorski-1.rgba";
     const std::string p2 = ASSETS_PATH + "ppkantorski-2.rgba";
     if (!isFile(p1) || !isFile(p2)) return false;
+    devImageDrawW = tsl::gfx::Renderer::toPixels(devImageWidth);
+    devImageDrawH = tsl::gfx::Renderer::toPixels(devImageHeight);
+    const size_t pixels = static_cast<size_t>(devImageDrawW) * devImageDrawH;
+    devImageFrameSize = pixels * (tsl::g_canvas8 ? 4 : 2);
     devImageData.resize(devImageFrameSize * 2);
-    constexpr size_t srcSize = devImageWidth * devImageHeight * 4;
-    return loadRGBA8888toRGBA4444(p1, devImageData.data(), srcSize) &&
-           loadRGBA8888toRGBA4444(p2, devImageData.data() + devImageFrameSize, srcSize);
+
+    // A file is the picture at 1x (121 x 89) to 4x (484 x 356), known by its size; fitted to the
+    // drawing resolution here, once. (Switch 2's bundle has the 2x ones, see the Makefile.)
+    const auto load = [&](const std::string& path, u8* dst) {
+        constexpr size_t oneX = static_cast<size_t>(devImageWidth) * devImageHeight * 4;
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) return false;
+        std::unique_ptr<u8[]> src;
+        u32 scale = 0;
+        const long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+        for (u32 s = 1; s <= 4; ++s)
+            if (size == static_cast<long>(oneX * s * s)) scale = s;
+        if (scale && fseek(f, 0, SEEK_SET) == 0) {
+            src.reset(new (std::nothrow) u8[static_cast<size_t>(size)]);
+            if (src && fread(src.get(), 1, static_cast<size_t>(size), f) != static_cast<size_t>(size))
+                src.reset();
+        }
+        fclose(f);
+        if (!src) return false;
+
+        const u32 w = devImageWidth * scale, h = devImageHeight * scale;
+        if (w != devImageDrawW || h != devImageDrawH) {
+            std::unique_ptr<u8[]> fitted(new (std::nothrow) u8[pixels * 4]());
+            if (!fitted) return false;
+            tsl::gfx::resizeBitmap(src.get(), w, h, fitted.get(), devImageDrawW, devImageDrawH);
+            src = std::move(fitted);
+        }
+        if (tsl::g_canvas8) {
+            std::memcpy(dst, src.get(), pixels * 4);
+        } else {
+            for (size_t i = 0; i < pixels * 4; i += 2)
+                *dst++ = static_cast<u8>((src[i] & 0xF0u) | (src[i + 1] >> 4));
+        }
+        return true;
+    };
+    if (load(p1, devImageData.data()) && load(p2, devImageData.data() + devImageFrameSize)) return true;
+    devImageData.clear();
+    return false;
 }
 
 static u64  creatorStartTick = 0, nextBlinkTick = 0, blinkEndTick = 0;
@@ -1887,7 +2141,7 @@ static u64  devImageLastTick    = 0;     // previous frame tick for hold-pause d
 
 // minX / maxX: range of x positions that keep the image inside the table above
 void drawDevImage(tsl::gfx::Renderer* renderer, s32 minX, s32 maxX) {
-    if (devImageData.size() < devImageFrameSize * 2) return;
+    if (devImageData.empty()) return;
 
     const u64 now = armGetSystemTick();
     if (creatorStartTick == 0) {
@@ -1976,7 +2230,10 @@ void drawDevImage(tsl::gfx::Renderer* renderer, s32 minX, s32 maxX) {
         }
     }
     const u8* imageData = devImageData.data() + (useFrame2 ? devImageFrameSize : 0);
-    renderer->drawBitmapRGBA4444(devImageX, drawY, devImageWidth, devImageHeight, imageData, tsl::gfx::Renderer::s_opacity);
+    if (tsl::g_canvas8)
+        renderer->drawBitmapNative(devImageX, drawY, devImageDrawW, devImageDrawH, imageData);
+    else
+        renderer->drawBitmapRGBA4444Native(devImageX, drawY, devImageDrawW, devImageDrawH, imageData, tsl::gfx::Renderer::s_opacity);
 }
 
 
@@ -1997,11 +2254,25 @@ void drawDevImage(tsl::gfx::Renderer* renderer, s32 minX, s32 maxX) {
  * directories.
  */
 
-bool isDangerousCombination(const std::string& originalPath) {
+bool isDangerousCombination(const std::string& rawPath) {
     // Early exit: Check for double wildcards first (cheapest check)
-    if (originalPath.find("**") != std::string::npos) {
+    if (rawPath.find("**") != std::string::npos) {
         return true;
     }
+    
+    // Never on a protected path itself (the SD card's root, a top-level system folder, ...:
+    // see ult::isProtectedPath; the delete or move would refuse it as well)
+    if (ult::isProtectedPath(rawPath)) {
+        return true;
+    }
+    
+    // Compared in lower case (FAT ignores case: "sdmc:/NINTENDO/save/" is "sdmc:/Nintendo/save/"),
+    // a leading "/" as the SD card's
+    std::string originalPath;
+    originalPath.reserve(rawPath.size() + 5);
+    if (!rawPath.empty() && rawPath[0] == '/') originalPath = "sdmc:";
+    for (const char c : rawPath)
+        originalPath += (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
     
     // Early exit: Check if path contains wildcards at all
     const bool hasWildcards = originalPath.find('*') != std::string::npos;
@@ -2030,31 +2301,37 @@ bool isDangerousCombination(const std::string& originalPath) {
     struct FolderInfo {
         const char* path;
         size_t length;
+        constexpr FolderInfo(const char* p) : path(p), length(std::char_traits<char>::length(p)) {}
     };
     
+    // (lower case, as the path above; lengths counted by the compiler: written by hand they
+    // were one or two off for most of these, and those rules never matched)
     static constexpr FolderInfo albumFolders[] = {
-        {"sdmc:/Nintendo/Album/", 20},
-        {"sdmc:/emuMMC/RAW1/Nintendo/Album/", 33}
+        {"sdmc:/nintendo/album/"},
+        {"sdmc:/emummc/raw1/nintendo/album/"}
     };
     
     static constexpr FolderInfo ultraProtectedFolders[] = {
-        {"sdmc:/Nintendo/Contents/", 23},
-        {"sdmc:/Nintendo/save/", 18},
-        {"sdmc:/emuMMC/RAW1/Nintendo/Contents/", 36},
-        {"sdmc:/emuMMC/RAW1/Nintendo/save/", 31}
+        {"sdmc:/nintendo/contents/"},
+        {"sdmc:/nintendo/save/"},
+        {"sdmc:/emummc/raw1/nintendo/contents/"},
+        {"sdmc:/emummc/raw1/nintendo/save/"}
     };
     
     static constexpr FolderInfo restrictedWildcardFolders[] = {
-        {"sdmc:/config/", 13},
-        {"sdmc:/bootloader/", 18},
-        {"sdmc:/atmosphere/", 18},
-        {"sdmc:/switch/", 14}
+        {"sdmc:/config/"},
+        {"sdmc:/bootloader/"},
+        {"sdmc:/atmosphere/"},
+        {"sdmc:/switch/"},
+    #if defined(__SWITCH2__)
+        {"sdmc:/kaihen/"},
+    #endif
     };
     
     static constexpr FolderInfo protectedFolders[] = {
-        {"sdmc:/Nintendo/", 16},
-        {"sdmc:/emuMMC/", 13},
-        {"sdmc:/emuMMC/RAW1/", 18}
+        {"sdmc:/nintendo/"},
+        {"sdmc:/emummc/"},
+        {"sdmc:/emummc/raw1/"}
     };
     
     // 3) Check other always dangerous patterns (cheap string searches)
@@ -2568,8 +2845,7 @@ inline void expandSourcePlaceholders(std::string& arg, const std::string& entry,
 std::vector<std::vector<std::string>> getSourceReplacement(const std::vector<std::vector<std::string>>& commands,
     const std::string& entry, size_t entryIndex, const std::string& packagePath = {}) {
 
-    bool inEristaSection = false;
-    bool inMarikoSection = false;
+    bool inSystemBlock = false, systemBlockMatches = false;   // (erista: / mariko: / nx: / ounce:)
 
     std::vector<std::vector<std::string>> modifiedCommands;
     std::string listString, listPath, jsonString, jsonPath, iniPath, iniFilePath;
@@ -2607,19 +2883,13 @@ std::vector<std::vector<std::string>> getSourceReplacement(const std::vector<std
             isDownloadCommand.store(true, std::memory_order_release);
         }
 
-        if (stringToLowercase(commandName) == "erista:") {
-            inEristaSection = true;
-            inMarikoSection = false;
-            continue;
-        } else if (stringToLowercase(commandName) == "mariko:") {
-            inEristaSection = false;
-            inMarikoSection = true;
+        if (const int marker = systemBlockMarker(commandName); marker >= 0) {
+            inSystemBlock = true;
+            systemBlockMatches = marker;
             continue;
         }
 
-        if ((inEristaSection && usingErista) ||
-            (inMarikoSection && usingMariko) ||
-            (!inEristaSection && !inMarikoSection))
+        if (!inSystemBlock || systemBlockMatches)
         {
             // Update source paths/values from this command before processing args.
             // Done unconditionally (no .empty() guard) so sources can be redefined mid-section.
@@ -3244,15 +3514,15 @@ namespace {
         "{ultrahand_version}", "{package_version}",
         "{cpu_speedo}", "{cpu_iddq}", "{gpu_speedo}", "{gpu_iddq}", "{soc_speedo}", "{soc_iddq}",
         "{title_id}", "{build_id}", "{local_ip}", "{airplane_state}",
-        "{volume}", "{master_volume}", "{backlight}"
+        "{volume}", "{master_volume}", "{hen_version}", "{backlight}"
     };
     constexpr size_t kGeneralCount = sizeof(kGeneralKeys) / sizeof(kGeneralKeys[0]);
     enum : size_t { kLocalIp = 18, kAirplaneState = 19 };
     // (generalValue's cases follow this order; the last, {backlight}, is its default)
-    static_assert(kGeneralCount == 23 && kGeneralCount <= 32);
+    static_assert(kGeneralCount == 24 && kGeneralCount <= 32);
     static_assert(std::string_view(kGeneralKeys[kLocalIp]) == "{local_ip}" &&
                   std::string_view(kGeneralKeys[kAirplaneState]) == "{airplane_state}" &&
-                  std::string_view(kGeneralKeys[22]) == "{backlight}");
+                  std::string_view(kGeneralKeys[23]) == "{backlight}");
 
     std::mutex  g_generalMutex;
     std::string g_generalValues[kGeneralCount];
@@ -3267,10 +3537,15 @@ namespace {
                 value = parseValueFromIniSection(ULTRAHAND_CONFIG_INI_PATH, ULTRAHAND_PROJECT_NAME, DEFAULT_LANG_STR);
                 if (value.empty()) value = "en";
                 break;
+        #ifdef __SWITCH2__
+            case 1:  readSwitch2MemoryInfo(); value = memoryVendor; break;
+            case 2:  readSwitch2MemoryInfo(); value = memoryModel; break;
+        #else
             case 1:  value = memoryVendor; break;
             case 2:  value = memoryModel; break;
+        #endif
             case 3:  value = is8GBEnabled ? "8" : "4"; break;
-            case 4:  value = amsVersion; break;
+            case 4:  value = amsVersion[0] ? amsVersion : UNAVAILABLE_SELECTION; break;
             case 5:  value = hosVersion; break;
             case 6:  value = hekateVersion; break;
             case 7:  value = ovlloaderVersion; break;
@@ -3282,7 +3557,7 @@ namespace {
             case 13: value = ult::to_string(gpuIDDQ); break;
             case 14: value = ult::to_string(socSpeedo0); break;
             case 15: value = ult::to_string(socIDDQ); break;
-            case 16: value = getTitleIdAsString(); break;
+            case 16: value = getGameTitleIdAsString(); break;
             case 17: value = getBuildIdAsString(); break;
             case kLocalIp:   // with airplane mode: one nifm session for both
                 value = getLocalIpAddress(&g_generalValues[kAirplaneState]);
@@ -3293,6 +3568,11 @@ namespace {
                 break;
             case 20: value = getSystemVolumeLevel(); break;
             case 21: value = getMasterVolumeLevel(); break;
+        #ifdef __SWITCH2__
+            case 22: value = kaihenVersion[0] ? kaihenVersion : UNAVAILABLE_SELECTION; break;
+        #else
+            case 22: value = UNAVAILABLE_SELECTION; break;   // (Switch 2 only, as {hekate_version} is Switch 1's)
+        #endif
             default: value = getBacklightLevel(); break;
         }
         g_generalValid |= (1u << index);
@@ -3861,7 +4141,7 @@ inline bool moduleIsActive(u64 programId);
  *
  * This function iterates over a list of commands, where each command is a vector of strings,
  * and applies the `applyPlaceholderReplacements` function to handle the placeholders.
- * It also handles control flow commands like "erista:" and "mariko:".
+ * It also handles system blocks ("erista:", "mariko:", "nx:" and "ounce:").
  * Optimized for minimal memory usage with in-place compaction.
  *
  * @param commands A list of commands, where each command is represented as a vector of strings.
@@ -3874,8 +4154,7 @@ bool applyPlaceholderReplacementsToCommands(std::vector<std::vector<std::string>
                                            const std::string& selectedCommand = {}) {
     
     std::string listString, listPath, jsonString, jsonPath, hexPath, iniPath;
-    bool inEristaSection = false;
-    bool inMarikoSection = false;
+    bool inSystemBlock = false, systemBlockMatches = false;   // (erista: / mariko: / nx: / ounce:)
     
     // Two-pointer technique: readIndex reads all commands, writeIndex writes kept commands
     size_t writeIndex = 0;
@@ -3892,14 +4171,9 @@ bool applyPlaceholderReplacementsToCommands(std::vector<std::vector<std::string>
         const std::string_view commandName = cmd[0];
 
         // Handle control flow commands
-        if (commandName == "erista:") {
-            inEristaSection = true;
-            inMarikoSection = false;
-            cmd = {};
-            continue; // Don't keep this command
-        } else if (commandName == "mariko:") {
-            inEristaSection = false;
-            inMarikoSection = true;
+        if (const int marker = systemBlockMarker(cmd[0]); marker >= 0) {
+            inSystemBlock = true;
+            systemBlockMatches = marker;
             cmd = {};
             continue; // Don't keep this command
         } else if ((!commandName.empty() && commandName.front() == ';') ||
@@ -3910,7 +4184,7 @@ bool applyPlaceholderReplacementsToCommands(std::vector<std::vector<std::string>
         }
 
         // Skip commands not relevant to current hardware
-        if ((inEristaSection && !usingErista) || (inMarikoSection && !usingMariko)) {
+        if (inSystemBlock && !systemBlockMatches) {
             cmd = {};
             continue; // Don't keep this command
         }
@@ -4098,8 +4372,7 @@ bool interpretAndExecuteCommands(std::vector<std::vector<std::string>>&& command
     }
 
     // Initialize state variables
-    bool inEristaSection = false;
-    bool inMarikoSection = false;
+    bool inSystemBlock = false, systemBlockMatches = false;   // (erista: / mariko: / nx: / ounce:)
     bool inTrySection = false;
     
     // String buffers for command processing
@@ -4119,6 +4392,7 @@ bool interpretAndExecuteCommands(std::vector<std::vector<std::string>>&& command
     for (size_t i = 0; i < commands.size(); ++i) {
         // Check for abort signal
         if (abortCommand.exchange(false, std::memory_order_acq_rel)) {
+            commandsCancelled.store(true, std::memory_order_release);
             commandSuccess.store(false, std::memory_order_release);
             commands = {};
             #if USING_LOGGING_DIRECTIVE
@@ -4155,17 +4429,9 @@ bool interpretAndExecuteCommands(std::vector<std::vector<std::string>>&& command
             continue;
         }
         
-        if (commandName == "erista:") {
-            inEristaSection = true;
-            inMarikoSection = false;
-            // Clear and continue
-            cmd = {};
-            continue;
-        }
-        
-        if (commandName == "mariko:") {
-            inEristaSection = false;
-            inMarikoSection = true;
+        if (const int marker = systemBlockMarker(cmd[0]); marker >= 0) {
+            inSystemBlock = true;
+            systemBlockMatches = marker;
             // Clear and continue
             cmd = {};
             continue;
@@ -4177,13 +4443,8 @@ bool interpretAndExecuteCommands(std::vector<std::vector<std::string>>&& command
             continue;
         }
 
-        // Determine if command should execute based on platform sections
-        const bool shouldExecute = 
-            (inEristaSection && !inMarikoSection && usingErista) ||
-            (!inEristaSection && inMarikoSection && usingMariko) ||
-            (!inEristaSection && !inMarikoSection);
-
-        if (!shouldExecute) {
+        // Skip commands of another console's block
+        if (inSystemBlock && !systemBlockMatches) {
             cmd = {};
             continue;
         }
@@ -4861,6 +5122,33 @@ static void quietForPowerOff() {
     std::lock_guard<std::mutex> lock(tsl::notificationJsonMutex);
 }
 
+// The one power-off or reboot request. spsm is HOS's power-state manager (in omm), the same
+// service the power menu's sequence ends in: it takes every system module through the PSC
+// shutdown transition (fs flushes, usb and the rest stop) before the PMIC is told. Our SD card
+// is unmounted first. If spsm refuses, the SD card, the dock's power policy and the flag are put
+// back and the command fails, so the overlay isn't left running without its SD card.
+// Returns false on that failure.
+static bool requestSystemPowerOff(const bool reboot) {
+    if (!serviceIsActive(spsmGetServiceSession()))
+        (void)spsmInitialize();   // the session opened at start failed: one more try (spsmExit at exit balances it)
+
+    fsdevUnmountAll();
+#if !defined(__SWITCH2__)
+    Payload::StageUsbPdTeardown();
+#endif
+    if (R_SUCCEEDED(spsmShutdown(reboot ? SpsmShutdownMode_Reboot : SpsmShutdownMode_Normal)))
+        return true;
+
+#if !defined(__SWITCH2__)
+    Payload::RestoreOperationModePolicy();
+#endif
+    fsdevMountSdmc();
+    tsl::powerOffPending.store(false, std::memory_order_release);
+    setCommandFailed();
+    return false;
+}
+
+#if !defined(__SWITCH2__)
 // The hekate boot entry an option names (its position in the list, or its name), or nullptr
 const Payload::HekateConfig* findHekateConfig(const Payload::HekateConfigList& configList, const std::string& option) {
     if (std::all_of(option.begin(), option.end(), ::isdigit)) {
@@ -4880,6 +5168,7 @@ bool rebootToHekateConfig(Payload::HekateConfigList& configList, const std::stri
     const Payload::HekateConfig* config = findHekateConfig(configList, option);
     return config && Payload::RebootToHekateConfig(*config, isIni);
 }
+#endif
 
 
 inline void setCommandFailed() {
@@ -4902,6 +5191,23 @@ void executeIniCommands(const std::string &iniPath, const std::string &section, 
             resetPercentages();
         }
     }
+}
+
+// The root package's own commands for a console reboot or power off (exit_package.ini [on-reboot],
+// [on-shutdown]), before the SD card goes quiet. Not for a reboot or shutdown inside them, and a
+// failure in them doesn't stop it or count as its own. False: the user cancelled them, so the
+// console stays on and the command fails.
+[[gnu::noinline]] static bool runPowerOffCommands(const char* section) {
+    static std::atomic<bool> running{false};
+    if (running.exchange(true, std::memory_order_acq_rel)) return true;
+    commandsCancelled.store(false, std::memory_order_release);
+    const bool succeeded = commandSuccess.load(std::memory_order_acquire);
+    executeIniCommands(PACKAGE_PATH + EXIT_PACKAGE_FILENAME, section);
+    // (cancelled in the last one: not seen by their loop)
+    const bool cancelled = commandsCancelled.load(std::memory_order_acquire) || abortCommand.load(std::memory_order_acquire);
+    setCommandResult(succeeded && !cancelled);
+    running.store(false, std::memory_order_release);
+    return !cancelled;
 }
 
 // ---------------------------------------------------------------------------
@@ -5056,10 +5362,15 @@ static bool runCheckCommand(std::string_view name, const std::vector<std::string
         // [!]ipc_exists <SERVICE_NAME>: registered (smGetServiceOriginal never blocks on an
         // unregistered name)
         if (cmdSize >= 2) {
+        #if defined(__SWITCH2__)
+            // A plugin publishing that service (HEN's list): no sm lookup, see module_funcs.hpp
+            setCommandResult(ult::module::serviceExists(cmd[1]) != negate);
+        #else
             Handle handle = INVALID_HANDLE;
             const bool registered = R_SUCCEEDED(smGetServiceOriginal(&handle, smEncodeName(cmd[1].c_str())));
             if (registered) svcCloseHandle(handle);
             setCommandResult(registered != negate);
+        #endif
         }
         return true;
     }
@@ -5071,6 +5382,12 @@ static bool runCheckCommand(std::string_view name, const std::vector<std::string
         return true;
     }
     if (name == "module_exists" || name == "module_is_active") {
+    #if defined(__SWITCH2__)
+        // [!]module_exists / module_is_active <plugin name> (/kaihen/plugins/<name>/<name>.nso)
+        setCommandResult(cmdSize >= 2 && ((name == "module_exists" ? ult::module::exists(cmd[1])
+                                                                    : ult::module::isActive(cmd[1])) != negate));
+        return true;
+    #endif
         setCommandResult(cmdSize >= 2 && ((name == "module_exists" ? moduleExists(parseTid(cmd[1]))
                                                                     : moduleIsActive(parseTid(cmd[1]))) != negate));
         return true;
@@ -5118,6 +5435,7 @@ static bool runCheckCommand(std::string_view name, const std::vector<std::string
     return true;
 }
 
+#if !defined(__SWITCH2__)
 // Reboots into a payload file: directly on Erista, else through a hekate ini entry made for it
 // (/bootloader/ini/<file>.ini, written afresh when freshIni). False if it couldn't be set up.
 static bool rebootToPayloadFile(const std::string& payloadPath, bool freshIni) {
@@ -5136,6 +5454,7 @@ static bool rebootToPayloadFile(const std::string& payloadPath, bool freshIni) {
     Payload::HekateConfigList iniConfigList = Payload::LoadIniConfigList();
     return rebootToHekateConfig(iniConfigList, fileName, true);
 }
+#endif
 
 // Horizon-OC vuelve a leer un perfil solo si la fecha de su archivo es otra, y en la tarjeta SD
 // esa fecha avanza de 2 en 2 segundos: dos perfiles elegidos muy seguidos tendrían la misma y el
@@ -5440,11 +5759,18 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
             if (commandName == "ipc-exec") {
                 // ipc-exec <SERVICE_NAME> <ENUM_CMD>
                 // Sends a void->void IPC command. Success = dispatch accepted.
+                // Switch 2: <SERVICE_NAME> is a plugin's published service (module_funcs.hpp)
                 if (cmdSize >= 3) {
                     const u32 enumCmd = static_cast<u32>(ult::stoi(cmd[2]));
+                #if defined(__SWITCH2__)
+                    commandSuccess.store(
+                        R_SUCCEEDED(ult::module::serviceExec(cmd[1], enumCmd)),
+                        std::memory_order_release);
+                #else
                     commandSuccess.store(
                         R_SUCCEEDED(ipcDispatch(cmd[1].c_str(), enumCmd)),
                         std::memory_order_release);
+                #endif
                 } else {
                     setCommandFailed();
                 }
@@ -5514,6 +5840,25 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
                 //                      force-kill fallback for dynamic modules.
                 // Refuses start/stop of static modules with no graceful contract.
                 // <TID>: bare 16-hex-char folder name or 0x-prefixed program ID.
+            #if defined(__SWITCH2__)
+                // Switch 2: module start | stop | force-stop | restart | force-restart <name>,
+                // <name> a kaiHEN plugin's folder name (/kaihen/plugins/<name>/<name>.nso).
+                // Through HEN (module_funcs.hpp): stop asks the plugin to close, then ends it
+                // after 5 s. A static plugin (requires_reboot in its toolbox.json) is refused.
+                if (cmdSize >= 3) {
+                    const std::string& subcmd = cmd[1];
+                    const std::string& plugin = cmd[2];
+                    if (subcmd == "start")              setCommandResult(ult::module::start(plugin));
+                    else if (subcmd == "stop")          setCommandResult(ult::module::stop(plugin));
+                    else if (subcmd == "force-stop")    setCommandResult(ult::module::stop(plugin, true));
+                    else if (subcmd == "restart")       setCommandResult(ult::module::restart(plugin));
+                    else if (subcmd == "force-restart") setCommandResult(ult::module::restart(plugin, true));
+                    else setCommandFailed();
+                } else {
+                    setCommandFailed();
+                }
+                return;
+            #endif
                 if (cmdSize >= 3) {
                     const std::string& subcmd = cmd[1];
                     const char* tidCStr = cmd[2].c_str();
@@ -5813,8 +6158,12 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
                     }
                 }
 
+                if (!runPowerOffCommands("on-reboot")) return;
                 quietForPowerOff();
 
+            #if !defined(__SWITCH2__)
+                // Switch 1: the updater payload, or a hekate destination (entry, UMS, menu, payload
+                // file). Switch 2 has none of these: there, reboot is a plain reboot.
                 bool launchUpdaterPayload = false;
                 for (const std::string& file : PROTECTED_FILES) {
                     if (isFile(file + ".ultra")) {
@@ -5874,15 +6223,20 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
                         return;
                     }
                 }
-                
+            #endif
+
                 // The one reboot request, with our SD card already unmounted (the Payload calls
                 // above only set the destination)
                 i2cExit();
                 splExit();
-                fsdevUnmountAll();
-                Payload::StageUsbPdTeardown();
-                spsmShutdown(SpsmShutdownMode_Reboot);
-                spsmExit();
+                if (!requestSystemPowerOff(true)) {
+                #if !defined(__SWITCH2__)   // the sessions __appInit opened
+                    splInitialize();
+                #if USING_WIDGET_DIRECTIVE
+                    i2cInitialize();
+                #endif
+                #endif
+                }
                 return;
             }
 
@@ -5944,10 +6298,9 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
                         powerOffAllControllers();
                     }
                 } else {
+                    if (!runPowerOffCommands("on-shutdown")) return;
                     quietForPowerOff();
-                    fsdevUnmountAll();
-                    Payload::StageUsbPdTeardown();
-                    (void)spsmShutdown(SpsmShutdownMode_Normal);
+                    (void)requestSystemPowerOff(false);
                 }
                 return;
             }
@@ -6009,9 +6362,9 @@ void processCommand(const std::vector<std::string>& cmd, const std::string& pack
 // of the form "<mode> <args...>" with these modes:
 //
 //   path_exists       <path>
-//   ipc_exists        <service_name>
-//   module_exists     <TID>
-//   module_is_active  <TID>
+//   ipc_exists        <service_name>   (Switch 2: a plugin's published service)
+//   module_exists     <TID>            (Switch 2: a plugin name, e.g. sys-tune)
+//   module_is_active  <TID>            (Switch 2: a plugin name)
 //   matching_txt_line     <path> <line>
 //   matching_hex_val      <path> <offset> <hex>
 //   matching_hex_val_custom <path> <ascii_pattern> <offset> <hex>
@@ -6256,6 +6609,9 @@ inline bool evaluateMenuCondition(std::string condition, const std::string& pack
     if (negate) mode.erase(0, 1);
     if (mode.empty()) return true;
 
+    if (mode == "system") {
+        return negate ^ systemMatches(remainder());
+    }
     if (mode == "path_exists") {
         std::string path = nextToken();
         if (path.empty()) return false;
@@ -6265,21 +6621,34 @@ inline bool evaluateMenuCondition(std::string condition, const std::string& pack
     if (mode == "ipc_exists") {
         const std::string service = nextToken();
         if (service.empty()) return false;
+    #if defined(__SWITCH2__)
+        // A plugin publishing that service (HEN's list): no sm lookup, see module_funcs.hpp
+        return negate ^ ult::module::serviceExists(service);
+    #else
         Handle handle = INVALID_HANDLE;
         const bool registered = R_SUCCEEDED(
             smGetServiceOriginal(&handle, smEncodeName(service.c_str())));
         if (registered) svcCloseHandle(handle);
         return negate ^ registered;
+    #endif
     }
     if (mode == "module_exists") {
         const std::string tid = nextToken();
         if (tid.empty()) return false;
+    #if defined(__SWITCH2__)
+        return negate ^ ult::module::exists(tid);     // (a plugin name on Switch 2)
+    #else
         return negate ^ moduleExists(parseTid(tid));
+    #endif
     }
     if (mode == "module_is_active") {
         const std::string tid = nextToken();
         if (tid.empty()) return false;
+    #if defined(__SWITCH2__)
+        return negate ^ ult::module::isActive(tid);   // (a plugin name on Switch 2)
+    #else
         return negate ^ moduleIsActive(parseTid(tid));
+    #endif
     }
     if (mode == "matching_txt_line") {
         std::string path = nextToken();
@@ -6359,7 +6728,7 @@ inline std::string resolveMenuValue(const std::string& expr,
         const auto& c = sectionCommands[i];
         if (c.empty()) continue;
         const std::string& n = c[0];
-        if (n == "erista:" || n == "mariko:" ||
+        if (systemBlockMarker(n) >= 0 ||
             (c.size() >= 2 && (n == LIST_STR || n == LIST_FILE_STR || n == JSON_STR ||
                                n == JSON_FILE_STR || n == INI_FILE_STR || n == HEX_FILE_STR)))
             cmds.push_back(c);
@@ -6370,7 +6739,7 @@ inline std::string resolveMenuValue(const std::string& expr,
             replaceGeneralPlaceholders(arg);
     applyPlaceholderReplacementsToCommands(cmds, packagePath);
     // Every line taken above is used up there (and left out), so only the value line can be
-    // left: none when it was under the other model's erista: / mariko:
+    // left: none when it was under another console's block (erista:, nx: ...)
     if (cmds.empty() || cmds.back().size() < 2) return {};
     std::string out = std::move(cmds.back()[1]);
     removeQuotes(out);
@@ -6392,11 +6761,13 @@ struct InterpreterWorkData {
     std::vector<std::vector<std::string>> commands;
     std::string packagePath;
     std::string selectedCommand;
+    bool quiet;
     
     InterpreterWorkData(std::vector<std::vector<std::string>>&& cmds, 
                        const std::string& path, 
-                       const std::string& selected)
-        : commands(std::move(cmds)), packagePath(path), selectedCommand(selected) {}
+                       const std::string& selected,
+                       bool isQuiet)
+        : commands(std::move(cmds)), packagePath(path), selectedCommand(selected), quiet(isQuiet) {}
 };
 
 inline void clearInterpreterFlags(bool state = false) {
@@ -6412,8 +6783,10 @@ void backgroundInterpreter(void* workPtr) {
     // Get work data directly - no queue needed
     auto workData = static_cast<InterpreterWorkData*>(workPtr);
     
-    // Check for exit signal before starting work
-    if (interpreterThreadExit.load(std::memory_order_acquire)) {
+    const bool quiet = workData->quiet;
+    
+    // Check for exit signal before starting work (the exit commands run even so)
+    if (!quiet && interpreterThreadExit.load(std::memory_order_acquire)) {
         delete workData;
         return;
     }
@@ -6445,7 +6818,7 @@ void backgroundInterpreter(void* workPtr) {
     // Clean up work data
     delete workData;
     
-    if (ult::isHidden.load(std::memory_order_acquire)) {
+    if (!quiet && ult::isHidden.load(std::memory_order_acquire)) {
         if (tsl::notification && ult::useNotifications) {
             if (commandSuccess.load(std::memory_order_acquire))
                 tsl::notification->showNow(NOTIFY_HEADER + TASK_IS_COMPLETE);
@@ -6513,9 +6886,12 @@ int getInterpreterStackSize(const std::string& packagePath = {}) {
 
 
 // Combined function - creates thread with work data directly
-void executeInterpreterCommands(std::vector<std::vector<std::string>>&& commands, 
+// quiet: the root package's exit commands (no sounds, no notification when done).
+// Returns whether the commands were started.
+bool executeInterpreterCommands(std::vector<std::vector<std::string>>&& commands, 
                                const std::string& packagePath = {}, 
-                               const std::string& selectedCommand = {}) {
+                               const std::string& selectedCommand = {},
+                               bool quiet = false) {
     
     // Wait for the existing thread to finish
     threadWaitForExit(&interpreterThread);
@@ -6523,10 +6899,10 @@ void executeInterpreterCommands(std::vector<std::vector<std::string>>&& commands
 
     // Early exit if no commands
     if (commands.empty()) {
-        return;
+        return false;
     }
 
-    if (ult::useSoundEffects) {
+    if (!quiet && ult::useSoundEffects) {
         if (triggerEnterSound.exchange(false)) {
             ult::Audio::playEnterSound();
         } else if (triggerOnSound.exchange(false)) {
@@ -6545,10 +6921,10 @@ void executeInterpreterCommands(std::vector<std::vector<std::string>>&& commands
     interpreterThreadExit.store(false, std::memory_order_release);
     
     // Create work data (will be cleaned up by the thread)
-    auto workData = new InterpreterWorkData(std::move(commands), packagePath, selectedCommand);
+    auto workData = new InterpreterWorkData(std::move(commands), packagePath, selectedCommand, quiet);
     
     // Create and start thread directly with work data
-    const int result = threadCreate(&interpreterThread, backgroundInterpreter, workData, nullptr, stackSize, 0x2B, -2);
+    const int result = pluginThreadCreate(&interpreterThread, backgroundInterpreter, workData, nullptr, stackSize, 0x2B);
     if (result != 0) {
         // Handle thread creation failure
         setCommandFailed();
@@ -6564,7 +6940,8 @@ void executeInterpreterCommands(std::vector<std::vector<std::string>>&& commands
         logFilePath = defaultLogFilePath;
         disableLogging = true;
         #endif
-        return;
+        return false;
     }
     threadStart(&interpreterThread);
+    return true;
 }

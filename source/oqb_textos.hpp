@@ -42,9 +42,13 @@ inline const Textos& textos(bool es) {
         "[Volumen]\n;mode=trackbar\n;device_state=handheld\n;units=%\n;on_every_tick=true\n;value={volume}\nvolume {value}\n\n"
         "[Modo avión]\n;mode=toggle\n;toggle_state_condition=matching_val {airplane_state} on\non:\nairplane on\noff:\nairplane off\n\n"
         "[Energía]\n[Reposo]\nhibernate\nexit\n\n"
+    #ifdef __SWITCH2__   // sin hekate: solo reiniciar
+        "[Reiniciar]\nreboot\n\n"
+    #else
         "[*Reiniciar en…]\n[*Arranque de Hekate]\nini_file_source /bootloader/hekate_ipl.ini\nfilter config\nreboot boot '{ini_file_source(*)}'\n"
         "[*Otros arranques]\nini_file_source /bootloader/ini/*.ini\nfilter config\nreboot ini '{ini_file_source(*)}'\n"
         "[gap]\n;mode=table\n;background=false\n;gap=20\n[Hekate]\nreboot HEKATE\n[Hekate UMS]\nreboot UMS\n[Reiniciar]\nreboot\n\n"
+    #endif
         "[Energía]\n[Apagar - Mantén A]\n;hold=true\nshutdown\n" };
     static constexpr Textos EN = {
         "Overlays", "Packages", "Settings", "Open", "Close", "Options", "Adjust", "Done", "Select", "Apply",
@@ -57,9 +61,13 @@ inline const Textos& textos(bool es) {
         "[Volume]\n;mode=trackbar\n;device_state=handheld\n;units=%\n;on_every_tick=true\n;value={volume}\nvolume {value}\n\n"
         "[Airplane Mode]\n;mode=toggle\n;toggle_state_condition=matching_val {airplane_state} on\non:\nairplane on\noff:\nairplane off\n\n"
         "[Power]\n[Sleep Mode]\nhibernate\nexit\n\n"
+    #ifdef __SWITCH2__   // sin hekate: solo reiniciar
+        "[Reboot]\nreboot\n\n"
+    #else
         "[*Reboot To…]\n[*Boot Entry]\nini_file_source /bootloader/hekate_ipl.ini\nfilter config\nreboot boot '{ini_file_source(*)}'\n"
         "[*INI Entry]\nini_file_source /bootloader/ini/*.ini\nfilter config\nreboot ini '{ini_file_source(*)}'\n"
         "[gap]\n;mode=table\n;background=false\n;gap=20\n[Hekate]\nreboot HEKATE\n[Hekate UMS]\nreboot UMS\n[Reboot]\nreboot\n\n"
+    #endif
         "[Power]\n[Shutdown - Hold A]\n;hold=true\nshutdown\n" };
     return es ? ES : EN;
 }
@@ -84,6 +92,7 @@ inline constexpr Linea LINEAS[] = {
     // Más opciones
     { "launch_combos",                "Abre un overlay con sus botones",       "Open an overlay with its buttons" },
     { "swipe_to_open",                "Con el dedo, desde el borde",           "With a finger, from the edge" },
+    { "ounce_chat_hold_ms",           "El botón C del mando",                  "The C button" },
     { "home_shortcut",                "En Ajustes: cierra y va a HOME",        "+ in Settings: close, go HOME" },
     { "stick_navigation",             "Además de las flechas",                 "As well as the arrows" },
     { "button_haptics",               "Al moverte y al elegir",                "When you move and select" },
@@ -93,7 +102,11 @@ inline constexpr Linea LINEAS[] = {
     { "right_alignment",              "Sale del lado derecho",                 "Opens on the right" },
     { "hide_hidden",                  "Al final de la lista de overlays",      "At the end of the overlay list" },
     { "hide_delete",                  "En las opciones de cada overlay",       "In each overlay's options" },
+#ifdef __SWITCH2__
+    { "hide_unsupported",             "Los que no son para Switch 2",          "Not made for Switch 2" },
+#else
     { "hide_unsupported",             "Los que no van en tu Atmosphère",       "Not made for your Atmosphère" },
+#endif
     { "opaque_screenshots",           "El juego no se ve tras el menú",        "No game behind the menu" },
     { "auto_ntp_sync",                "Evita fallos en las descargas",         "Avoids failed downloads" },
     { "master_volume_mode",           "Dónde se aplica",                       "Where it applies" },

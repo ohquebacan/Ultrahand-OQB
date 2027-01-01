@@ -20,10 +20,10 @@
  *   of the project's documentation and must remain intact.
  *
  *  Licensed under GPLv2
- *  Copyright (c) 2023-2026 ppkantorski
+ *  Copyright (c) 2023-2027 ppkantorski
  *
  *  Versión modificada: todas las páginas con diseño OQB (source/oqb_*.hpp)
- *  Copyright (c) 2026 OH! QUÉ BACÁN
+ *  Copyright (c) 2026-2027 OH! QUÉ BACÁN
  ********************************************************************************/
 // Modificado por OH! QUÉ BACÁN (OQB), diciembre de 2026: diseño propio. Ver README.md
 
@@ -119,7 +119,6 @@ static bool triggerMenuReload2 = false;
 static size_t nestedMenuCount = 0;
 
 // Command mode globals
-static const std::array<std::string_view, 3> commandSystems = {DEFAULT_STR, ERISTA_STR, MARIKO_STR};
 static const std::array<std::string_view, 3> commandRAMSizes = {DEFAULT_STR, "4", "8"};
 static const std::array<std::string_view, 11> commandModes = {DEFAULT_STR, HOLD_STR, SLOT_STR, TOGGLE_STR, OPTION_STR, FORWARDER_STR, TEXT_STR, TABLE_STR, TRACKBAR_STR, STEP_TRACKBAR_STR, NAMED_STEP_TRACKBAR_STR};
 static const std::array<std::string_view, 6> commandGroupings = {DEFAULT_STR, "split", "split2", "split3", "split4", "split5"};
@@ -160,6 +159,7 @@ constexpr std::string_view BACKGROUND_PATTERN = ";background="; // true or false
 constexpr std::string_view BG_COLOR_PATTERN = ";bg_color="; // rgb888 hex, e.g. "#RRGGBB" or "RRGGBB"
 constexpr std::string_view BORDER_PATTERN = ";border="; // true or false
 constexpr std::string_view HEADER_INDENT_PATTERN = ";header_indent="; // true or false
+constexpr std::string_view HEADER_PATTERN = ";header="; // true: the table counts as a header (default false)
 constexpr std::string_view ALIGNMENT_PATTERN = ";alignment=";
 constexpr std::string_view WRAPPING_MODE_PATTERN = ";wrapping_mode="; // "none", "char", "word", "auto" (auto = char for CJK text, word otherwise)
 constexpr std::string_view WRAPPING_INDENT_PATTERN = ";wrapping_indent="; // true or false
@@ -1022,6 +1022,23 @@ static void handleTriggerExit() {
     }
 }
 
+// The root package's exit commands run once for each time Ultrahand was shown and then left. Hiding
+// isn't leaving it, and neither is a launch combo while it wasn't opened since.
+static bool rootExitDue = false;   // (set by Overlay::onShow)
+
+// Left while a notification is showing: Ultrahand hides and closes when that is over. The exit
+// commands run now, on the interpreter thread. If it can't start, exitServices() runs them.
+[[gnu::noinline]]
+static void startRootExitCommands() {
+    exitingUltrahand.store(true, std::memory_order_release);
+    if (!rootExitDue || !isFile(PACKAGE_PATH + EXIT_PACKAGE_FILENAME)) return;
+    auto commands = loadSpecificSectionFromIni(PACKAGE_PATH + EXIT_PACKAGE_FILENAME, "exit");
+    if (commands.empty()) return;
+    runningInterpreter.store(true, std::memory_order_release);
+    if (executeInterpreterCommands(std::move(commands), PACKAGE_PATH, "exit", true))
+        rootExitDue = false;
+}
+
 // Defined after returnContextStack is declared (~line 4179); forward-declared
 // here so ScriptOverlay::handleInput() (which precedes that point) can call it.
 static bool handleTriggerReturnToPackages(const std::string& packagePath);
@@ -1314,7 +1331,7 @@ private:
         }
 
         if (m_holdAction != kHoldExitOverlaySystem) {
-            // Restore Root Pkg deletes the root package.ini. The packages page writes the
+            // Restore Root Pkg deletes the root package.ini. The main menu writes the
             // default one again the next time it is opened.
             if (m_holdAction == kHoldRestoreRootPkg)
                 deleteFileOrDirectory(PACKAGE_PATH + PACKAGE_FILENAME);
@@ -1398,6 +1415,8 @@ private:
     void handleSelection(tsl::elm::List* list, const Container& items, const std::string& defaultItem, const std::string& iniKey, const std::string& targetMenu) {
         
         const bool isComboMenu = (targetMenu == KEY_COMBO_STR);
+        // Reset so a selection left over from a previous page is never the one cleared
+        lastSelectedListItem = nullptr;
         std::string mappedItem;
         for (const auto& item : items) {
             mappedItem = item;
@@ -1421,6 +1440,8 @@ private:
                     if (isComboMenu) {
                         // Also set it in tesla config
                         setIniFileValue(TESLA_CONFIG_INI_PATH, TESLA_STR, iniKey, item);
+                        // Combo is now set explicitly, so the first menu combo press must not overwrite it
+                        updateMenuCombos = false;
 
                         // Remove this key combo from any overlays using it (both key_combo and mode_combos)
                         removeKeyComboFromOthers(item, "");
@@ -1459,6 +1480,11 @@ private:
             // Calculate the actual logical state first
             const bool actualState = invertLogic ? !newState : newState;
             
+        #ifdef ULTRAHAND_OUNCE_BACKEND
+            if (iniKey == "ounce_chat_hold_ms")   // Hold C to Open: saved as its time
+                setUltrahandConfig(iniKey, std::to_string(uhBackendSetChatHold(actualState)));
+            else
+        #endif
             setUltrahandConfig(iniKey, actualState ? TRUE_STR : FALSE_STR);
 
             // Store actualState on first click
@@ -1520,6 +1546,10 @@ private:
         });
         list->addItem(toggleListItem);
     }
+
+#ifdef ULTRAHAND_OUNCE_BACKEND
+    static inline bool useHoldCToOpen = true;   // Hold C to Open (config.ini ounce_chat_hold_ms)
+#endif
 
     // Settings toggles as a table: addToggleRows walks the rows in order and calls
     // createToggleListItem for each, so the call is compiled once instead of per toggle.
@@ -1659,7 +1689,7 @@ private:
     static inline u8 s_glassColor[3] = {0, 0, 0};          // glass_red, glass_green, glass_blue
     static inline const GlassBar kGlassBars[5] = {
         { &BLUR,     &ult::glassBlurRadius, "glass_blur_radius", 1, 7,  1 },
-        { &DARKNESS, &ult::glassDarkness,   "glass_darkness",    0, 12, 5 },
+        { &DARKNESS, &ult::glassDarkness,   "glass_darkness",    0, 12, ult::kGlassDarknessDefault },
         { &RED,      &s_glassColor[0],      "glass_red",         0, 15, 0 },
         { &GREEN,    &s_glassColor[1],      "glass_green",       0, 15, 0 },
         { &BLUE,     &s_glassColor[2],      "glass_blue",        0, 15, 0 },
@@ -1760,6 +1790,7 @@ private:
 public:
     // Scroll memory: one place per settings page
     size_t pageKey() const override { return pageKeyOf(dropdownSelection); }
+    bool logoActive() const override { return useHomeShortcut && dropdownSelection.empty(); }   // Home Shortcut, main page only
 
     UltrahandSettingsMenu(const std::string& selection = {}) : dropdownSelection(selection) {
         lastSelectedListItemFooter.clear();
@@ -1876,6 +1907,8 @@ public:
             addHeader(list, KEY_COMBO);
             std::string defaultCombo = parseValueFromIniSection(ULTRAHAND_CONFIG_INI_PATH, ULTRAHAND_PROJECT_NAME, KEY_COMBO_STR);
             trim(defaultCombo);
+            // Fresh install (no key_combo stored yet): mark the default combo, since it is the one in use
+            if (defaultCombo.empty()) defaultCombo = defaultCombos[0];
             handleSelection(list, defaultCombos, defaultCombo, KEY_COMBO_STR, KEY_COMBO_STR);
         } else if (dropdownSelection == "languageMenu") {
             addHeader(list, LANGUAGE);
@@ -1958,7 +1991,7 @@ public:
             PackageHeader overlayHeader;
             overlayHeader.title = "Ultrahand Overlay";
             // e.g. "2.6.0 | nx-ovlloader 2.0.3" (display only)
-            overlayHeader.version = std::string(APP_VERSION) + " " + DIVIDER_SYMBOL + " nx-ovlloader " + cleanVersionLabel(loaderInfo);
+            overlayHeader.version = std::string(APP_VERSION) + " " + DIVIDER_SYMBOL + " nx-ovlloader " + getLoaderVersion();
             overlayHeader.creator = "ppkantorski";
             overlayHeader.about = ULTRAHAND_ABOUT;
             overlayHeader.credits = ULTRAHAND_CREDITS_START+"WerWolv, HookedBehemoth, B3711, ComplexNarrative, ssky, MasaGratoR, meha,"+ULTRAHAND_CREDITS_END;
@@ -2028,6 +2061,15 @@ public:
                 case SetSysProductModel_Copper: modelo = "Copper (Erista)"; break;
                 default: modelo = UNAVAILABLE_SELECTION.c_str(); break;
             }
+        #ifdef __SWITCH2__   // sin Atmosphère ni hekate: kaiHEN en su sitio
+            readSwitch2MemoryInfo();
+            oqb::addTabla(list, {
+                { FIRMWARE, hosVersion }, { "kaiHEN", kaihenVersion[0] ? std::string(kaihenVersion) : UNAVAILABLE_SELECTION }, { LOCAL_IP, getLocalIpAddress() } });
+            (void)modelo;
+            oqb::addTabla(list, {
+                { MODEL, "Switch 2" }, { MEMORY, partesMemoria().first }, { STORAGE, usingEmunand ? "emuMMC" : "sysMMC" },
+                { t.internaLibre, espacioLibre(false) }, { t.sdLibre, espacioLibre(true) } });
+        #else
             // hekate's version as read at start-up (unpackDeviceInfo; not a number if there is none)
             const bool hayHekate = !hekateVersion.empty() && hekateVersion[0] >= '0' && hekateVersion[0] <= '9';
             oqb::addTabla(list, {
@@ -2036,20 +2078,142 @@ public:
             oqb::addTabla(list, {
                 { MODEL, modelo }, { MEMORY, partesMemoria().first }, { STORAGE, usingEmunand ? "emuMMC" : "sysMMC" },
                 { t.internaLibre, espacioLibre(false) }, { t.sdLibre, espacioLibre(true) } });
+        #endif
 
             // Get system memory info
-            u64 RAM_Used_system_u, RAM_Total_system_u;
+            u64 RAM_Used_system_u = 0, RAM_Total_system_u = 0;
+        #ifndef __SWITCH2__
             svcGetSystemInfo(&RAM_Used_system_u, 1, INVALID_HANDLE, 2);
             svcGetSystemInfo(&RAM_Total_system_u, 0, INVALID_HANDLE, 2);
+        #else
+            // svcGetSystemInfo is not allowed for a Switch 2 plugin. The kernel reports this
+            // process's total memory as what it uses plus what is still free in its resource
+            // limit, which is the System limit shared by the system services: so total less
+            // used is the system memory still free, near what Switch 1 reads from the pool.
+            {
+                u64 total = 0, used = 0;
+                if (R_SUCCEEDED(svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)) &&
+                    R_SUCCEEDED(svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)) &&
+                    total > used) {
+                    RAM_Total_system_u = total;
+                    RAM_Used_system_u  = used;
+                }
+            }
+        #endif
             
             char ramString[24];
             const float freeRamMB = static_cast<float>(RAM_Total_system_u - RAM_Used_system_u) / (1024.0f * 1024.0f);
             snprintf(ramString, sizeof(ramString), "%.1f MB %s", freeRamMB, FREE.c_str());
             
             auto* systemMemoryHeader = new oqb::CategoryHeader(SYSTEM_RAM);
+        #ifdef __SWITCH2__
+            if (!RAM_Total_system_u) systemMemoryHeader->setValue(UNAVAILABLE_SELECTION, tsl::bannerVersionTextColor);   // no se pudo leer
+            else
+        #endif
             systemMemoryHeader->setValue(ramString, tsl::bannerVersionTextColor);
             list->addItem(systemMemoryHeader);
             
+        #ifdef __SWITCH2__
+            // Switch 2: the slider sets nx-ovlloader's whole heap (heap_size.bin), which the
+            // loader (2 MB), this overlay's file (~2 MB) and the 1080p display buffers
+            // (~16.6 MB) share; Ultrahand gets the rest. The bottom is 32 MB: below it
+            // Ultrahand has 8 MB or less, no full colour and too little for 1080p wallpapers
+            // (nx-ovlloader ignores a smaller heap_size.bin and stays at its 48 MB). The top is
+            // 64 MB (the default is 48), for overlays that need it: the heap comes out of the system pool, and
+            // only sizes that leave it 16 MB free are listed. On exit the
+            // loader resizes its heap (no restart) and reopens the menu.
+            {
+                // The loader's heap starts at the heap region and ends with the overlay's own heap.
+                u64 heapRegion = 0;
+                u64 loaderHeap = 0;
+                if (envHasHeapOverride() &&
+                    R_SUCCEEDED(svcGetInfo(&heapRegion, InfoType_HeapRegionAddress, CUR_PROCESS_HANDLE, 0))) {
+                    const u64 end = reinterpret_cast<u64>(envGetHeapOverrideAddr()) + envGetHeapOverrideSize();
+                    if (end > heapRegion) loaderHeap = end - heapRegion;
+                }
+                const u32 currentMB = static_cast<u32>((loaderHeap + (512u << 10)) >> 20);
+
+                if (!currentMB) {
+                    auto* loaderItem = new tsl::elm::ListItem(OVERLAY_MEMORY);
+                    loaderItem->setValue(UNAVAILABLE_SELECTION);
+                    list->addItem(loaderItem);
+                } else {
+                    std::vector<u32> sizesMB = {32, 40, 48, 56, 64};
+                    // Only sizes that leave the system 16 MB (nx-ovlloader keeps as much free).
+                    constexpr float SAFETY_MARGIN_MB = 16.0f;
+                    if (RAM_Total_system_u != 0)
+                        sizesMB.erase(std::remove_if(sizesMB.begin(), sizesMB.end(), [&](u32 mb) {
+                            return mb > currentMB &&
+                                   static_cast<float>(mb - currentMB) > freeRamMB - SAFETY_MARGIN_MB;
+                        }), sizesMB.end());
+                    // The size in use is always listed (the loader steps down if the system refused one).
+                    if (std::find(sizesMB.begin(), sizesMB.end(), currentMB) == sizesMB.end())
+                        sizesMB.insert(std::upper_bound(sizesMB.begin(), sizesMB.end(), currentMB), currentMB);
+
+                    std::vector<std::string> labels;
+                    labels.reserve(sizesMB.size());
+                    for (const u32 mb : sizesMB)
+                        labels.push_back(std::to_string(mb) + " MB");
+
+                    auto* heapTrackbar = new tsl::elm::NamedStepTrackBarV2(
+                        OVERLAY_MEMORY, "", labels,
+                        nullptr, nullptr, {}, "",
+                        false, false
+                    );
+                    u8 initialStep = 0;
+                    for (u8 i = 0; i < sizesMB.size(); ++i)
+                        if (sizesMB[i] == currentMB) { initialStep = i; break; }
+
+                    auto lastSliderMB = std::make_shared<u32>(currentMB);
+                    const bool haveFreeRam = RAM_Total_system_u != 0;
+                    heapTrackbar->setSimpleCallback([this, systemMemoryHeader, freeRamMB, haveFreeRam,
+                                                     lastSliderMB, sizesMB, currentMB](s16 value, s16 index) {
+                        if (index < 0 || static_cast<size_t>(index) >= sizesMB.size()) return;
+                        const u32 newMB = sizesMB[index];
+                        const u32 previousMB = *lastSliderMB;
+                        if (newMB == previousMB) return;
+                        *lastSliderMB = newMB;
+
+                        // The free figure as it will be with the new heap, as on Switch 1.
+                        const float freeAfterHeapMB = freeRamMB + static_cast<float>(currentMB) - static_cast<float>(newMB);
+                        const auto updateRamDisplay = [&]() {
+                            if (!haveFreeRam) return;
+                            char buf[24];
+                            snprintf(buf, sizeof(buf), "%.2f MB %s", freeAfterHeapMB, FREE.c_str());
+                            const char* color = freeAfterHeapMB >= 9.0f ? "healthy_ram" : (freeAfterHeapMB >= 5.0f ? "neutral_ram" : "bad_ram");
+                            systemMemoryHeader->setValue(buf, getRawColor(color, tsl::infoTextColor));
+                        };
+
+                        // Refuse growing into the last 16 MB the system has free.
+                        if (haveFreeRam && newMB > currentMB &&
+                            static_cast<float>(newMB - currentMB) > freeRamMB - SAFETY_MARGIN_MB) {
+                            updateRamDisplay();
+                            if (tsl::notification)
+                                tsl::notification->showNow(NOTIFY_HEADER + NOT_ENOUGH_MEMORY, 23);
+                            this->exitOnBack = false;
+                            return;
+                        }
+
+                        setOverlayHeapSize(static_cast<OverlayHeapSize>(mbToBytes(newMB)));
+                        this->exitOnBack = (newMB != currentMB);
+                        updateRamDisplay();
+                        // Below 32 MB Ultrahand has 8 MB or less after the display buffers:
+                        // no full colour (and below 28 MB, no wallpaper). One notice each time
+                        // the slider crosses 32 MB, down or back up.
+                        constexpr u32 fullQualityMB = 32;
+                        if (tsl::notification) {
+                            if (previousMB >= fullQualityMB && newMB < fullQualityMB)
+                                tsl::notification->showNow(NOTIFY_HEADER + IMAGE_QUALITY_DEGRADED, 23);
+                            else if (previousMB < fullQualityMB && newMB >= fullQualityMB)
+                                tsl::notification->showNow(NOTIFY_HEADER + IMAGE_QUALITY_RESTORED, 23);
+                        }
+                    });
+                    heapTrackbar->setProgress(initialStep);
+                    heapTrackbar->disableClickAnimation();
+                    list->addItem(heapTrackbar);
+                }
+            }
+        #else
             // Overlay Memory options: 4 / 6 / 8 / 10 MB always, plus the custom size
             // ([memory] custom_overlay_memory_MB, 12 MB and up) and the size in use if it is
             // 12 MB or more and differs from the custom one (set by another tool). Ascending.
@@ -2161,6 +2325,7 @@ public:
             heapTrackbar->disableClickAnimation();
             heapTrackbar->explica = oqb::linea("overlay_memory");
             list->addItem(heapTrackbar);
+        #endif
 
             // Add an "Exit Overlay System" menu item
             addHoldItem(list, EXIT_OVERLAY_SYSTEM, kHoldExitOverlaySystem, "exit_overlays");
@@ -2657,9 +2822,18 @@ public:
             static const ToggleRow kInput[] = {
                 { &LAUNCH_COMBOS,    &useLaunchCombos,    "launch_combos",    true, 0 },
                 { &SWIPE_TO_OPEN,    &useSwipeToOpen,     "swipe_to_open",    true, 0 },
+            #ifdef ULTRAHAND_OUNCE_BACKEND
+                { &HOLD_C_TO_OPEN,   &useHoldCToOpen,     "ounce_chat_hold_ms", true, kNoIniRead },   // (a time, 0 = off)
+            #endif
                 { &HOME_SHORTCUT,    &useHomeShortcut,    "home_shortcut",    true, 0 },
                 { &STICK_NAVIGATION, &useStickNavigation, "stick_navigation", true, 0 },
             };
+        #ifdef ULTRAHAND_OUNCE_BACKEND
+            {
+                const auto it = ultrahandSection.find("ounce_chat_hold_ms");
+                useHoldCToOpen = it == ultrahandSection.end() || ult::stoi(it->second) > 0;
+            }
+        #endif
             addHeader(list, INPUT_SETTINGS);
             addToggleRows(list, &ultrahandSection, kInput);
             {   // Defaults come from the pre-2.6.0 "haptic_feedback" key if it exists
@@ -2712,8 +2886,12 @@ public:
                 { &SHOW_UNSUPPORTED, &hideUnsupported, "hide_unsupported", false, kInvert | kReloadMenu | kReloadMenu2 },
             };
             static const ToggleRow kFeatures[] = {
+            #ifndef __SWITCH2__   // (Switch 2: screenshots can't include the overlay, see vi2_backend.cpp)
                 { &OPAQUE_SCREENSHOTS, &useOpaqueScreenshots, "opaque_screenshots", true, 0 },
+            #endif
                 { &NTP_SYNC_DOWNLOADS, &useAutoNTPSync,       "auto_ntp_sync",      true, 0 },
+            // (Switch 2: HiDPI Mode (hidpi, on) and On Lock Screen (on_lock_screen, off) have no toggle
+            //  here, so they stay at their defaults; config.ini can still set them)
             };
             addHeader(list, MENU_SETTINGS);
             if (hasInstalledPackages()) addToggleRows(list, &ultrahandSection, kUserGuide);   // sale al final de Controles; la pestaña no la lleva
@@ -3108,6 +3286,7 @@ private:
 public:
     // Scroll memory: one place per overlay or package settings page
     size_t pageKey() const override { return pageKeyOf(entryName, entryMode, dropdownSelection); }
+    bool logoActive() const override { return false; }   // overlay / package settings and their dropdowns
 
     SettingsMenu(const std::string& name, const std::string& mode, const std::string& title = {}, const std::string& version = {}, const std::string& selection = {}, bool _requiresAMS110Handling = false)
         : entryName(name), entryMode(mode), title(title), version(version), dropdownSelection(selection), requiresAMS110Handling(_requiresAMS110Handling) {
@@ -3346,7 +3525,7 @@ public:
                     list->addItem(item);
                 }
                 //if (!hideForceSupport && requiresLNY2 && requiresAMS110Handling) {
-                if (requiresLNY2 && requiresAMS110Handling) {
+                if (forceSupportAllowed && requiresLNY2 && requiresAMS110Handling) {
                     createAndAddToggleListItem(list, FORCE_AMS110_SUPPORT,
                         false, "force_support", getValue("force_support"), settingsIniPath, entryName, true);
                 }
@@ -3831,6 +4010,7 @@ private:
         list->addItem(listItem);
     }
 
+#if !defined(__SWITCH2__)   // (no hekate on Switch 2)
     // Under a "reboot boot / ini <entry>" script: that hekate entry as it is in its ini, with the
     // file's name as the header. The entry is found the way the reboot command finds it; nothing
     // is added if it isn't there.
@@ -3858,6 +4038,7 @@ private:
         if (!sectionLines.empty())
             addLinesTable(list, getNameFromPath(path), sectionLines);
     }
+#endif
 
     // A header and its lines as a table (wrapped by character, indented), as table mode shows a
     // script. gapFirst: a gap row between the header and the table.
@@ -3871,6 +4052,7 @@ private:
     }
 
 public:
+    bool logoActive() const override { return false; }
     ScriptOverlay(std::vector<std::vector<std::string>>&& cmds, const std::string& file, const std::string& key = {},
         const std::string& fromMenu = {}, bool tableMode = false, const std::string& _lastPackageHeader = {}, bool showWidget = false)
         : commands(cmds), filePath(file), specificKey(key), tableMode(tableMode), lastPackageHeader(_lastPackageHeader), showWidget(showWidget) {
@@ -3893,6 +4075,7 @@ public:
         
         bool noClickableItems = false;
 
+    #if !defined(__SWITCH2__)
         // The first "reboot boot / ini <entry>": its entry is shown below the commands
         int rebootKind = 0;   // 1: boot, 2: ini
         std::string rebootEntry;
@@ -3903,6 +4086,7 @@ public:
                 break;
             }
         }
+    #endif
 
         if (!tableMode) {
             size_t index = 0, tryCount = 0;
@@ -3959,13 +4143,15 @@ public:
             }
         }
 
+    #if !defined(__SWITCH2__)
         if (rebootKind)
             addRebootEntry(list, rebootKind == 2, std::move(rebootEntry));
+    #endif
 
         const std::string packageVersion = isFromMainMenu ? "" : packageRootLayerVersion;
 
 
-        auto* rootFrame = new oqb::Pagina(packageName,
+        auto* rootFrame = filePath == PACKAGE_PATH ? new oqb::Pagina(CAPITAL_ULTRAHAND_PROJECT_NAME, versionLabel, noClickableItems) : new oqb::Pagina(packageName,
            !lastPackageHeader.empty() ? lastPackageHeader + "?Ultrahand Script" : (packageVersion.empty() ? CAPITAL_ULTRAHAND_PROJECT_NAME + " Script" : packageVersion + " "+DIVIDER_SYMBOL+" " + CAPITAL_ULTRAHAND_PROJECT_NAME + " Script"),
            noClickableItems);
 
@@ -4119,8 +4305,18 @@ static std::stack<ReturnContext> returnContextStack;
 // return context, only a plain back-out restores it.
 // ----------------------------------------------------------------------------------------
 
+// "open" from an item of a selection list (e.g. a list of games): the item, and once back, the
+// package item whose click opens the list again (see PackageMenu::update)
+static std::string reopenSelectionItem;
+static tsl::elm::ListItem* reopenSelectionListItem = nullptr;
+
 static void captureOpenReturnContext() {
-    if (!inPackageMenu && !inSubPackageMenu) {
+    // In a selection list: its page is on top of the stack (pushed as the list opened). The root
+    // package's is left out, as its own items are.
+    const bool inPackage   = inPackageMenu || inSubPackageMenu;
+    const bool inSelection = !inPackage && inSelectionMenu && !returnContextStack.empty() &&
+                             returnContextStack.top().packagePath != PACKAGE_PATH;
+    if (!inPackage && !inSelection) {
         // "open" fired outside an interactive package menu (e.g. from boot_package.ini or
         // exit_package.ini) — there's nothing meaningful to return to. Make sure no stale
         // file from an earlier session can be picked up later.
@@ -4140,16 +4336,18 @@ static void captureOpenReturnContext() {
     for (size_t i = 0, j = frames.size(); i < j / 2; ++i)
         std::swap(frames[i], frames[j - 1 - i]);
 
-    // Append the leaf: exactly where we are right now.
-    ReturnContext leaf;
-    leaf.packagePath = lastOpenPackagePath;
-    leaf.sectionName = lastOpenDropdownSection;
-    leaf.currentPage = lastOpenCurrentPage;
-    leaf.packageName = lastOpenPackageName;
-    leaf.pageHeader  = lastOpenPageHeader;
-    leaf.option      = s_lastFocusedItemText;
-    leaf.nestedLayer = lastOpenNestedLayer;
-    frames.push_back(std::move(leaf));
+    // Append the leaf: exactly where we are right now (a selection list's page is there already).
+    if (!inSelection) {
+        ReturnContext leaf;
+        leaf.packagePath = lastOpenPackagePath;
+        leaf.sectionName = lastOpenDropdownSection;
+        leaf.currentPage = lastOpenCurrentPage;
+        leaf.packageName = lastOpenPackageName;
+        leaf.pageHeader  = lastOpenPageHeader;
+        leaf.option      = s_lastFocusedItemText;
+        leaf.nestedLayer = lastOpenNestedLayer;
+        frames.push_back(std::move(leaf));
+    }
 
     FILE* file = fopen(OPEN_RETURN_CONTEXT_FILEPATH.c_str(), "w");
     if (!file)
@@ -4185,6 +4383,7 @@ static void captureOpenReturnContext() {
     // "Tetris" on Overlays), it would land on the first item, indistinguishable from the tab
     // never having been visited at all.
     fputLine(file, mainMenuLeftItem); fputLine(file, mainMenuRightItem);
+    if (inSelection) fputLine(file, s_lastFocusedItemText);   // the list's item
     fclose(file);
 }
 
@@ -4194,6 +4393,7 @@ struct OpenReturnContextData {
     std::vector<std::pair<std::string,std::string>> pageCursors; // restore into pkgPageCursors, indexed by nesting level
     std::string mainMenuLeftItem;  // restore into the global of the same name (MainMenu tab memory)
     std::string mainMenuRightItem; // restore into the global of the same name (MainMenu tab memory)
+    std::string selectionItem;     // the leaf's option is a selection list: open it on this item
 };
 
 // Reads and deletes OPEN_RETURN_CONTEXT_FILEPATH (single-use, regardless of outcome).
@@ -4287,11 +4487,13 @@ static bool loadOpenReturnContext(OpenReturnContextData& out) {
     // MainMenu's own left/right tab cursor memory. Same optional-tail treatment as the page
     // cursors above: a parse failure here only loses tab-memory restoration, never the
     // leaf/ancestor restore itself.
-    std::string mainMenuLeftItemRead, mainMenuRightItemRead;
+    std::string mainMenuLeftItemRead, mainMenuRightItemRead, selectionItemRead;
     if (ok) {
         if (!readLine(mainMenuLeftItemRead) || !readLine(mainMenuRightItemRead)) {
             mainMenuLeftItemRead.clear();
             mainMenuRightItemRead.clear();
+        } else {
+            readLine(selectionItemRead);   // (only there for a selection list)
         }
     }
 
@@ -4312,6 +4514,7 @@ static bool loadOpenReturnContext(OpenReturnContextData& out) {
     out.pageCursors = std::move(pageCursors);
     out.mainMenuLeftItem  = std::move(mainMenuLeftItemRead);
     out.mainMenuRightItem = std::move(mainMenuRightItemRead);
+    out.selectionItem     = std::move(selectionItemRead);
     return !out.leaf.packagePath.empty() && isDirectory(out.leaf.packagePath);
 }
 
@@ -4377,6 +4580,7 @@ private:
 public:
     // Scroll memory: one place per selection list
     size_t pageKey() const override { return pageKeyOf(filePath, specificKey); }
+    bool logoActive() const override { return false; }
 
     SelectionOverlay(const std::string& path, const std::string& key, const std::string& footerKey, const std::string& _lastPackageHeader, const std::vector<std::vector<std::string>>& commands, bool showWidget = false)
         : filePath(path), specificKey(key), specifiedFooterKey(footerKey), lastPackageHeader(_lastPackageHeader), selectionCommands(commands), showWidget(showWidget) {
@@ -4400,8 +4604,8 @@ public:
         toggleStateCondition.clear();
         globalSourceType.clear();
     
-        bool inEristaSection = false;
-        bool inMarikoSection = false;
+        bool inSystemBlock = false;
+        bool systemBlockMatches = false;
         std::string currentSection = GLOBAL_STR;
 
         // Track all source file paths for placeholder replacement
@@ -4431,20 +4635,14 @@ public:
 
             const std::string& commandName = cmd[0]; // Now assigns to string_view - no copy
     
-            // Keep original case-insensitive logic
-            if (stringToLowercase(commandName) == "erista:") {
-                inEristaSection = true;
-                inMarikoSection = false;
-                continue;
-            } else if (stringToLowercase(commandName) == "mariko:") {
-                inEristaSection = false;
-                inMarikoSection = true;
+            // System block markers (erista:, mariko:, nx:, ounce:), case-insensitive
+            if (const int marker = systemBlockMarker(commandName); marker >= 0) {
+                inSystemBlock = true;
+                systemBlockMatches = marker;
                 continue;
             }
     
-            if ((inEristaSection && !inMarikoSection && usingErista) || 
-                (!inEristaSection && inMarikoSection && usingMariko) || 
-                (!inEristaSection && !inMarikoSection)) {
+            if (!inSystemBlock || systemBlockMatches) {
                 
                 // visibility_condition is resolved at package-menu render time.
                 // toggle_state_condition is stored and evaluated per source row in createUI.
@@ -5736,6 +5934,21 @@ static void openTrackbarScript(const std::vector<std::vector<std::string>>& comm
     tsl::changeTo<ScriptOverlay>(std::move(modifiedCmds), packagePath, keyName, isFromMainMenu ? "main" : "package", false, lastPackageHeader, showWidget);
 }
 
+// A table that counts as a header: ;mode=table with ;header=true (read as the section's own
+// lines are: the last ;mode= / ;header= counts, the flag by its leading true / false)
+static bool isHeaderTable(const std::vector<std::vector<std::string>>& commands) {
+    bool table = false, header = false;
+    for (const auto& cmd : commands) {
+        if (cmd.empty()) continue;
+        const std::string& name = cmd[0];
+        if (name.size() > MODE_PATTERN_LEN && name.compare(0, MODE_PATTERN_LEN, MODE_PATTERN) == 0)
+            table = name.compare(MODE_PATTERN_LEN, std::string::npos, TABLE_STR) == 0;
+        else
+            parseBoolFlag(name, HEADER_PATTERN, header);
+    }
+    return table && header;
+}
+
 // returns if there are or are not cickable items.
 bool drawCommandsMenu(
     tsl::elm::List* list,
@@ -5817,10 +6030,10 @@ bool drawCommandsMenu(
     bool useSelection;
     size_t pos;
     
-    bool inEristaSection, inMarikoSection;
-    bool _inEristaSection, _inMarikoSection;
+    bool inSystemBlock, systemBlockMatches;
+    bool _inSystemBlock, _systemBlockMatches;
     
-    bool hideTableBackground, useHeaderIndent;
+    bool hideTableBackground, useHeaderIndent, tableIsHeader;
     size_t tableStartGap, tableEndGap, tableColumnOffset, tableSpacing;
     std::string tableSectionTextColor, tableInfoTextColor, tableAlignment;
     std::string tableWrappingMode;
@@ -5889,6 +6102,7 @@ bool drawCommandsMenu(
         usingBottomPivot = false;
         hideTableBackground = false;
         useHeaderIndent = false;
+        tableIsHeader = false;
         tableStartGap = 20;
         tableEndGap = 9+2;
         tableColumnOffset = 164;
@@ -6194,7 +6408,7 @@ bool drawCommandsMenu(
                     
                     
                     continue;
-                } else if (i == 0) {
+                } else if (i == 0 && !isHeaderTable(commands)) {   // (a header-styled table is the header)
                     // Add a section break with small text to indicate the "Commands" section
                     addHeader(list, COMMANDS);
                     lastPackageHeader = COMMANDS;
@@ -6203,36 +6417,22 @@ bool drawCommandsMenu(
                 }
             }
             
-            inEristaSection = false;
-            inMarikoSection = false;
+            inSystemBlock = false;
+            systemBlockMatches = false;
 
             // Initial processing of commands (DUPLICATE CODE)
             for (auto& cmd : commands) {
             
                 commandName = cmd[0];
                 
-                // Quick check for section markers
-                if (commandName.length() == 7) {
-                    if ((commandName[0] == 'e' || commandName[0] == 'E') && 
-                        commandName[1] == 'r' && commandName[2] == 'i' && 
-                        commandName[3] == 's' && commandName[4] == 't' && 
-                        commandName[5] == 'a' && commandName[6] == ':') {
-                        inEristaSection = true;
-                        inMarikoSection = false;
-                        continue;
-                    } else if ((commandName[0] == 'm' || commandName[0] == 'M') && 
-                               commandName[1] == 'a' && commandName[2] == 'r' && 
-                               commandName[3] == 'i' && commandName[4] == 'k' && 
-                               commandName[5] == 'o' && commandName[6] == ':') {
-                        inEristaSection = false;
-                        inMarikoSection = true;
-                        continue;
-                    }
+                // System block markers (erista:, mariko:, nx:, ounce:)
+                if (const int marker = systemBlockMarker(commandName); marker >= 0) {
+                    inSystemBlock = true;
+                    systemBlockMatches = marker;
+                    continue;
                 }
                 
-                if ((inEristaSection && !inMarikoSection && usingErista) || 
-                    (!inEristaSection && inMarikoSection && usingMariko) || 
-                    (!inEristaSection && !inMarikoSection)) {
+                if (!inSystemBlock || systemBlockMatches) {
                     
                     // Quick check: if starts with ';' and has at least one more char
                     if (commandName.length() > 1 && commandName[0] == ';') {
@@ -6243,9 +6443,12 @@ bool drawCommandsMenu(
                             case 's':
                                 if (parseBoolFlag(commandName, SHOW_LABEL_PATTERN, trackbarShowLabel)) continue;
                                 if (commandName.compare(0, SYSTEM_PATTERN_LEN, SYSTEM_PATTERN) == 0) {
+                                    // A list such as "nx, !erista" is split into arguments at its spaces
                                     commandSystem = commandName.substr(SYSTEM_PATTERN_LEN);
-                                    if (std::find(commandSystems.begin(), commandSystems.end(), commandSystem) == commandSystems.end())
-                                        commandSystem = commandSystems[0];
+                                    for (size_t j = 1; j < cmd.size(); ++j) {
+                                        commandSystem += ' ';
+                                        commandSystem += cmd[j];
+                                    }
                                     continue;
                                 }
 
@@ -6348,6 +6551,7 @@ bool drawCommandsMenu(
                                 }
                                 if (parseBoolFlag(commandName, HOLD_PATTERN, isHold)) continue;
                                 if (parseBoolFlag(commandName, HEADER_INDENT_PATTERN, useHeaderIndent)) continue;
+                                if (parseBoolFlag(commandName, HEADER_PATTERN, tableIsHeader)) continue;
                                 break;
                                 
                             case 'p':
@@ -6610,9 +6814,7 @@ bool drawCommandsMenu(
                 footer = commandFooter;
 
             skipSystem = false;
-            if (commandSystem == ERISTA_STR && !usingErista) {
-                skipSystem = true;
-            } else if (commandSystem == MARIKO_STR && !usingMariko) {
+            if (!systemMatches(commandSystem)) {
                 skipSystem = true;
             } else if (commandRAMSize == "4" && is8GBEnabled) {
                 skipSystem = true;
@@ -6642,12 +6844,18 @@ bool drawCommandsMenu(
                     continue;
                 }
                 if (commandMode == TABLE_STR) {
-                    if (useHeaderIndent) {
+                    // A header table (;header_indent=true, or ;header=true without the bar on the left):
+                    // laid out as a category header
+                    const bool headerLayout = useHeaderIndent || tableIsHeader;
+                    if (headerLayout) {
                         tableColumnOffset = 164;
                         tableStartGap = tableEndGap = 17; // for perfect alignment for header tables
                         isScrollableTable = false;
                         lastPackageHeader = getFirstSectionText(tableData, packagePath);
                     }
+                    // ;header=true: counts as the last header, as one drawn by an empty section (an
+                    // empty section of the same name after it, ending a [*submenu], draws no header)
+                    if (tableIsHeader) lastSection = optionName;
 
                     if (usingTopPivot) {
                         if (list->getLastIndex() == 0)
@@ -6657,7 +6865,7 @@ bool drawCommandsMenu(
                     }
 
                     addTable(list, tableData, packagePath, tableColumnOffset, tableStartGap, tableEndGap, tableSpacing,
-                        tableSectionTextColor, tableInfoTextColor, tableInfoTextColor, tableAlignment, hideTableBackground, useHeaderIndent, isPolling, isScrollableTable, tableWrappingMode, useWrappingIndent, tableBgColor, tableDrawBorder);
+                        tableSectionTextColor, tableInfoTextColor, tableInfoTextColor, tableAlignment, hideTableBackground, headerLayout, isPolling, isScrollableTable, tableWrappingMode, useWrappingIndent, tableBgColor, tableDrawBorder, useHeaderIndent);
                     tableData.clear();
 
                     if (usingBottomPivot) {
@@ -6712,8 +6920,8 @@ bool drawCommandsMenu(
                 } else if (commandMode == NAMED_STEP_TRACKBAR_STR) {
                     std::vector<std::string> entryList = {};
                     
-                    _inEristaSection = false;
-                    _inMarikoSection = false;
+                    _inSystemBlock = false;
+                    _systemBlockMatches = false;
                     
                     for (auto it = commands.begin(); it != commands.end(); /* no increment here */) {
                         auto& cmd = *it;
@@ -6724,20 +6932,14 @@ bool drawCommandsMenu(
                         
                         commandName = cmd[0];
                         
-                        if (commandName == "erista:") {
-                            _inEristaSection = true;
-                            _inMarikoSection = false;
-                            it = commands.erase(it);
-                            continue;
-                        }
-                        else if (commandName == "mariko:") {
-                            _inEristaSection = false;
-                            _inMarikoSection = true;
+                        if (const int marker = systemBlockMarker(commandName); marker >= 0) {
+                            _inSystemBlock = true;
+                            _systemBlockMatches = marker;
                             it = commands.erase(it);
                             continue;
                         }
                     
-                        if ((_inEristaSection && usingMariko) || (_inMarikoSection && usingErista)) {
+                        if (_inSystemBlock && !_systemBlockMatches) {
                             it = commands.erase(it);
                             continue;
                         }
@@ -6945,6 +7147,13 @@ bool drawCommandsMenu(
                                         jumpItemExactMatch.store(true, release);
                                     }
 
+                                    // Opened again after an "open" from it: on the item that was used
+                                    if (!reopenSelectionItem.empty()) {
+                                        jumpItemName = std::move(reopenSelectionItem);
+                                        jumpItemValue.clear();
+                                        reopenSelectionItem.clear();
+                                    }
+
                                     //tsl::shiftItemFocus(listItem);
 
                                     pushReturnContext(packagePath, dropdownSection, currentPage, packageName, pageHeader, cleanOptionName, nestedLayer);
@@ -6969,6 +7178,8 @@ bool drawCommandsMenu(
                             }
                             return false;
                         });
+                        if (!reopenSelectionItem.empty() && !reopenSelectionListItem && cleanOptionName == jumpItemName)
+                            reopenSelectionListItem = listItem;
                     }
                     onlyTables = false;
                     
@@ -7227,7 +7438,7 @@ private:
 
 public:
     // La página de un juego se arma de nuevo si se abre, se cierra o se cambia el juego
-    virtual void update() override {
+    void miraJuego() {
         if (!conTarjeta || runningInterpreter.load(std::memory_order_acquire)) return;
         const u64 ahora = ult::nowNs();
         if (ahora - juegoMirado < 500'000'000ULL) return;
@@ -7237,6 +7448,7 @@ public:
 
     // Scroll memory: one place per package page and submenu
     size_t pageKey() const override { return pageKeyOf(packagePath, dropdownSection, currentPage); }
+    bool logoActive() const override { return false; }   // dropdowns / forwarders: the logo is no button
 
     /**
      * @brief Constructs a `PackageMenu` instance for a specific sub-menu path.
@@ -7337,6 +7549,8 @@ public:
         lastOpenPageHeader      = pageHeader;
         lastOpenNestedLayer     = nestedLayer;
 
+        reopenSelectionListItem = nullptr;   // (this page's, set as it is built)
+
         auto* list = new oqb::Lista();
 
         packageIniPath = packagePath + packageName;
@@ -7403,6 +7617,15 @@ public:
         if (showWidget)
             rootFrame->m_showWidget = true;
         return rootFrame;
+    }
+
+    // Back from an overlay that an item of a selection list opened: the list opens again over this
+    // page before its first frame is drawn, as a click on it does (without the sound and click).
+    virtual void update() override {
+        if (reopenSelectionItem.empty()) return miraJuego();
+        if (tsl::elm::ListItem* const item = std::exchange(reopenSelectionListItem, nullptr))
+            item->tsl::elm::Element::onClick(KEY_A);
+        reopenSelectionItem.clear();   // (the list isn't there any more, or can't be opened)
     }
 
     /**
@@ -7599,6 +7822,7 @@ public:
                     if (tsl::notification && tsl::notification->isActive()) {
                         tsl::Overlay::get()->closeAfter();
                         tsl::Overlay::get()->hide(true);
+                        startRootExitCommands();
                         return true;
                     }
                     ult::launchingOverlay.store(true, std::memory_order_release);
@@ -7805,6 +8029,7 @@ struct ListInfoCache {
     u32 epoch = ~0u, overlayEpoch = ~0u;
     std::map<std::string, OverlayInfo> overlays;                                  // by file name
     std::map<std::string, std::pair<std::string, std::string>> packages;          // by folder: title, version
+    std::map<std::string, bool> packageSupport;       // by folder: its ;system= allows this console
 
     struct DiskEntry { s64 size; u64 created, modified; std::string name, version; bool ultr, lny2; };
     std::map<std::string, DiskEntry> disk;            // overlays.cache, by file name
@@ -7885,13 +8110,14 @@ struct ListInfoCache {
         fclose(f);
         // "UHOC", u32 version 1, u32 count, then per entry: str file, s64 size, u64 created,
         // u64 modified, u8 flags (1 = ULTR, 2 = LNY2), str name, str version (str = u16 len + bytes)
+        // (Switch 2 uses version 3: flag 1 = ULTR or ULTR2, flag 2 = ULTR2)
         size_t pos = 0;
         bool ok = true;
         auto take = [&](void* dst, size_t n) { if (!ok || pos + n > buf.size()) { ok = false; return; } memcpy(dst, buf.data() + pos, n); pos += n; };
         auto takeStr = [&](std::string& out) { u16 len = 0; take(&len, 2); if (!ok || pos + len > buf.size()) { ok = false; return; } out.assign(reinterpret_cast<const char*>(buf.data() + pos), len); pos += len; };
         char magic[4] = {}; u32 version = 0, count = 0;
         take(magic, 4); take(&version, 4); take(&count, 4);
-        ok = ok && memcmp(magic, "UHOC", 4) == 0 && version == 1 && count < 4096;
+        ok = ok && memcmp(magic, "UHOC", 4) == 0 && version == kOverlayCacheVersion && count < 4096;
         std::map<std::string, DiskEntry> parsed;
         for (u32 i = 0; ok && i < count; ++i) {
             std::string file; DiskEntry e{}; u8 flags = 0;
@@ -7922,7 +8148,7 @@ struct ListInfoCache {
         std::vector<u8> buf;
         auto put = [&](const void* src, size_t n) { const u8* p = static_cast<const u8*>(src); buf.insert(buf.end(), p, p + n); };
         auto putStr = [&](const std::string& str) { const u16 len = static_cast<u16>(std::min<size_t>(str.size(), 0xFFFF)); put(&len, 2); put(str.data(), len); };
-        const u32 version = 1, count = static_cast<u32>(disk.size());
+        const u32 version = kOverlayCacheVersion, count = static_cast<u32>(disk.size());
         put("UHOC", 4); put(&version, 4); put(&count, 4);
         for (const auto& [file, e] : disk) {
             const u8 flags = (e.ultr ? 1 : 0) | (e.lny2 ? 2 : 0);
@@ -7992,9 +8218,14 @@ struct ListInfoCache {
         auto it = packages.find(packageName);
         if (it == packages.end()) {
             const PackageHeader h = getPackageHeaderFromIni(PACKAGE_PATH + packageName + "/" + PACKAGE_FILENAME);
+            packageSupport[packageName] = systemMatches(h.system);
             it = packages.emplace(packageName, std::make_pair(h.title, h.version)).first;
         }
         return it->second;
+    }
+    bool packageSupported(const std::string& packageName) {
+        package(packageName);
+        return packageSupport[packageName];
     }
 };
 static ListInfoCache listInfoCache;
@@ -8004,6 +8235,7 @@ static ListInfoCache listInfoCache;
 // is on. A failure in them doesn't count as the package's own.
 static void runPackageBootCommands(const std::string& packageFilePath, const std::string& packageIniName) {
     if (!isFile(packageFilePath + BOOT_PACKAGE_FILENAME)) return;
+    if (!systemMatches(getPackageHeaderFromIni(packageFilePath + PACKAGE_FILENAME).system)) return;
     bool useBootPackage = true;
     {
         const auto packagesIniData = getParsedDataFromIniFile(PACKAGES_INI_FILEPATH);
@@ -8193,6 +8425,7 @@ public:
     // Scroll memory: one place each for Overlays, Packages and their Hidden lists
     // (hiddenPage, since going back clears hiddenMenuMode before the swap)
     size_t pageKey() const override { return pageKeyOf(menuMode, dropdownSection) ^ hiddenPage; }
+    bool logoActive() const override { return dropdownSection.empty(); }   // the overlays / packages lists only
 
     /**
      * @brief Constructs a `MainMenu` instance.
@@ -8299,7 +8532,7 @@ public:
         if (!dropdownSection.empty()) return creaSeccion();
 
         menuMode = !hiddenMenuMode.empty() ? hiddenMenuMode : currentMenu;
-        
+
         if (isFile(oqb::ARCHIVO)) descripciones = getParsedDataFromIniFile(oqb::ARCHIVO);
         readListTranslations();
 
@@ -8495,8 +8728,8 @@ public:
                         }
                     if (isHidden) {
                         if (!hideUnsupported || !requiresLNY2 || 
-                            usingLNY2(OVERLAY_PATH + overlayFileName) || 
-                            getValueOrDefault(it->second, "force_support", FALSE_STR) == TRUE_STR) {
+                            overlaySupported(OVERLAY_PATH + overlayFileName) || 
+                            (forceSupportAllowed && getValueOrDefault(it->second, "force_support", FALSE_STR) == TRUE_STR)) {
                             drawHiddenTab = true;
                         }
                     }
@@ -8510,7 +8743,8 @@ public:
                         const std::string& starred = getValueOrDefault(it->second, STAR_STR, FALSE_STR);
                         const std::string& assignedName = listName(overlayTranslations, overlayName);
                         const std::string& assignedVersion = overlayVersion;
-                        const bool forceAMS110Support = getValueOrDefault(it->second, "force_support", FALSE_STR) == TRUE_STR;
+                        const bool forceAMS110Support = forceSupportAllowed &&
+                            getValueOrDefault(it->second, "force_support", FALSE_STR) == TRUE_STR;
     
                         // Build entry key with single allocation
                         overlayEntryKey = (starred == TRUE_STR ? "-1:" : "") + priority + assignedName + ':' + 
@@ -8672,7 +8906,11 @@ public:
                         
                         } else {
                             if (tsl::notification) {
+                            #ifdef __SWITCH2__
+                                tsl::notification->showNow(ult::NOTIFY_HEADER+SWITCH2_INCOMPATIBLE, 22);
+                            #else
                                 tsl::notification->showNow(ult::NOTIFY_HEADER+INCOMPATIBLE_WARNING, 22);
+                            #endif
                             }
                             
                             return true;
@@ -8736,7 +8974,22 @@ public:
     // se muestra el nuestro (oqb_controles.ini, con sus secciones y en su idioma); si se cambió a
     // mano, se muestra tal cual. Sin package.ini se escribe el de fábrica, como el original.
     static std::string rutaRaiz() {
+        // El de fábrica de la 2.7.0 y, debajo, el de la 2.6.5: los dos cuentan como «sin cambiar»
         static constexpr const char* ORIGINAL =
+            "[Controls]\n[  Sleep Mode]\nhibernate\nexit\n\n"
+            "[  Shutdown - ]\n;hold=true\nshutdown\n\n"
+#ifdef __SWITCH2__   // no hekate or payloads on Switch 2: only a plain reboot
+            "[  Reboot]\nreboot\n\n"
+#else
+            "[*  Reboot To]\n[*Boot Entry]\nini_file_source /bootloader/hekate_ipl.ini\nfilter config\nreboot boot '{ini_file_source(*)}'\n"
+            "[*INI Entry]\nini_file_source /bootloader/ini/*.ini\nfilter config\nreboot ini '{ini_file_source(*)}'\n"
+            "[gap]\n;mode=table\n;background=false\n;gap=20\n"
+            "[∵  hekate]\nreboot HEKATE\n[  hekate UMS]\nreboot UMS\n[  Reboot]\nreboot\n\n"
+#endif
+            "[Controls]\n[Brightness]\n;mode=trackbar\n;device_state=handheld\n;units=%\n;icon={BRIGHTNESS}\n;show_label=false\n;on_every_tick=true\n;value={backlight}\nbacklight {value}\n\n"
+            "[Volume]\n;mode=trackbar\n;device_state=handheld\n;units=%\n;icon={VOLUME}\n;show_label=false\n;on_every_tick=true\n;value={volume}\nvolume {value}\n\n"
+            "[Airplane Mode]\n;mode=toggle\n;toggle_state_condition=matching_val {airplane_state} on\non:\nairplane on\noff:\nairplane off\n";
+        static constexpr const char* ANTERIOR =
             "[Controls]\n[  Sleep Mode]\nhibernate\nexit\n\n"
             "[  Shutdown - ]\n;hold=true\nshutdown\n\n"
             "[*  Reboot To]\n[*Boot Entry]\nini_file_source /bootloader/hekate_ipl.ini\nfilter config\nreboot boot '{ini_file_source(*)}'\n"
@@ -8757,7 +9010,7 @@ public:
         if (!isFile(suya)) {
             deleteFileOrDirectory(PACKAGE_PATH + CONFIG_FILENAME);
             escribe(suya, ORIGINAL);
-        } else if (!ult::readFileContent(suya, hay) || hay != ORIGINAL) return suya;
+        } else if (!ult::readFileContent(suya, hay) || (hay != ORIGINAL && hay != ANTERIOR)) return suya;
         const char* const quiero = oqb::tx().paqueteRaiz;
         hay.clear();
         if (isFile(nuestra) && ult::readFileContent(nuestra, hay) && hay == quiero) return nuestra;
@@ -8853,6 +9106,11 @@ public:
 
 
             for (const auto& taintedPackageName : packageSet) {
+                // (the name is the text after the last ':')
+                const bool packageUnsupported = !listInfoCache.packageSupported(taintedPackageName.substr(taintedPackageName.rfind(':') + 1));
+                if (hideUnsupported && packageUnsupported)
+                    continue;
+
                 packageName.clear();
                 packageVersion.clear();
                 newPackageName.clear();
@@ -8896,7 +9154,7 @@ public:
                     listItem->setValue(displayVersion, true);
                     listItem->setBaseValueColor(usePackageVersions ? tsl::ultPackageVersionTextColor : tsl::packageVersionTextColor);
                 }
-                listItem->setBaseTextColor(usePackageTitles ? tsl::ultPackageTextColor : tsl::packageTextColor);
+                listItem->setBaseTextColor(packageUnsupported ? tsl::warningTextColor : usePackageTitles ? tsl::ultPackageTextColor : tsl::packageTextColor);
                 listItem->disableClickAnimation();
 
                 // Combo return: position the cursor on the package the user was browsing.
@@ -8910,7 +9168,7 @@ public:
                     jumpItemExactMatch.store(false, std::memory_order_release);
                 }
                 
-                listItem->setClickListener([this, listItem, packageFilePath, newStarred, packageName, newPackageName, packageVersion, displayVersion](s64 keys) {
+                listItem->setClickListener([this, listItem, packageFilePath, newStarred, packageName, newPackageName, packageVersion, displayVersion, packageUnsupported](s64 keys) {
                     if (runningInterpreter.load(acquire)) return false;
                     
                     if (simulatedMenu.load(std::memory_order_acquire)) {
@@ -8921,6 +9179,16 @@ public:
                     const s64 cleanKeys = keys & ALL_KEYS_MASK;
                     
                     if (keys & KEY_A && cleanKeys == KEY_A && !(keys & ~KEY_A & ALL_KEYS_MASK)) {
+                        if (packageUnsupported) {
+                            if (tsl::notification) {
+                            #ifdef __SWITCH2__
+                                tsl::notification->showNow(ult::NOTIFY_HEADER+SWITCH2_INCOMPATIBLE, 22);
+                            #else
+                                tsl::notification->showNow(ult::NOTIFY_HEADER+SWITCH1_INCOMPATIBLE, 22);
+                            #endif
+                            }
+                            return true;
+                        }
                         inMainMenu.store(false, std::memory_order_release);
                         
                         runPackageBootCommands(packageFilePath, packageName);
@@ -9126,6 +9394,7 @@ public:
                     if (tsl::notification && tsl::notification->isActive()) {
                         tsl::Overlay::get()->closeAfter();
                         tsl::Overlay::get()->hide(true);
+                        startRootExitCommands();
                     } else {
                         ult::launchingOverlay.store(true, std::memory_order_release);
                         exitingUltrahand.store(true, release);
@@ -9258,7 +9527,7 @@ public:
 
 // Extract the settings initialization logic into a separate method
 void initializeSettingsAndDirectories() {
-    versionLabel = cleanVersionLabel(APP_VERSION) + " " + DIVIDER_SYMBOL + " " + loaderTitle + " " + cleanVersionLabel(loaderInfo);
+    versionLabel = cleanVersionLabel(APP_VERSION) + " " + DIVIDER_SYMBOL + " " + loaderTitle + " " + getLoaderVersion();
 
     // Create necessary directories
     // (FLAGS_PATH and ASSETS_PATH are covered by their notifications/ subfolders:
@@ -9339,6 +9608,10 @@ void initializeSettingsAndDirectories() {
     ensureDefault("swipe_to_open",            TRUE_STR);
     ensureDefault("stick_navigation",          TRUE_STR);
     ensureDefault("opaque_screenshots",       TRUE_STR);
+    #ifdef __SWITCH2__
+    ensureDefault("hidpi",                    TRUE_STR);
+    ensureDefault("on_lock_screen",           FALSE_STR);
+    #endif
     ensureDefault("silence_notifications",    FALSE_STR);
     ensureDefault("notifications",            TRUE_STR);
     ensureDefault("notifications_hotkey",     TRUE_STR);
@@ -9370,6 +9643,7 @@ void initializeSettingsAndDirectories() {
     // (e.g. set by another tool) is that size recorded, so the slider can return to it.
     // An existing value is never touched. (Heap sizes are multiples of 2 MB, so the
     // value passes the Settings page's ">= 12 and even" check.)
+    #ifndef __SWITCH2__   // (its slider sets the loader's heap: fixed sizes)
     {
         auto& memSec = iniData[MEMORY_STR];
         if (memSec.count("custom_overlay_memory_MB") == 0) {
@@ -9380,6 +9654,7 @@ void initializeSettingsAndDirectories() {
             }
         }
     }
+    #endif
 
     // Launcher-only keys (variables also set by parseOverlaySettings where accessible,
     // the rest are static to main.cpp so setDefaultValue is still needed here)
@@ -9486,7 +9761,7 @@ public:
      * This function is called when the overlay transitions from an invisible state to a visible state.
      * It can be used to perform actions or updates specific to the overlay's visibility.
      */
-    virtual void onShow() override { oqb::recienAbierto = true; }
+    virtual void onShow() override { oqb::recienAbierto = true, rootExitDue = true; }
     
     /**
      * @brief Performs actions when the overlay becomes visible.
@@ -9706,6 +9981,8 @@ public:
                 mainMenuLeftItem  = restoreData.mainMenuLeftItem;
                 mainMenuRightItem = restoreData.mainMenuRightItem;
 
+                reopenSelectionItem = std::move(restoreData.selectionItem);
+
                 const ReturnContext& rootLevel = restoreData.ancestors.empty() ? leaf : restoreData.ancestors.front();
                 loadPackageTranslations(rootLevel.packagePath);
 
@@ -9725,7 +10002,9 @@ public:
             const std::string packageFilePath = PACKAGE_PATH + selectedPackage + "/";
             
             // Check if the package directory exists
-            if (isDirectory(packageFilePath)) {
+            // A package made for the other console falls back to the main menu, where it is marked
+            if (isDirectory(packageFilePath) &&
+                systemMatches(getPackageHeaderFromIni(packageFilePath + PACKAGE_FILENAME).system)) {
                 // GET PROPER PACKAGE TITLE AND VERSION (like main menu does)
                 PackageHeader packageHeader = getPackageHeaderFromIni(packageFilePath + PACKAGE_FILENAME);
                 
@@ -9822,7 +10101,7 @@ public:
         closeInterpreterThread(); // just in case ¯\_(ツ)_/¯
         if (homeOnExitNs) pressHomePad(homePad, homeOnExitNs);  // Home Shortcut
 
-        if ((exitingUltrahand.load(acquire) || pendingExitPackage.load(acquire)) && !reloadingBoot)
+        if (rootExitDue && (exitingUltrahand.load(acquire) || pendingExitPackage.load(acquire)))
             executeIniCommands(PACKAGE_PATH + EXIT_PACKAGE_FILENAME, "exit");
         pendingExitPackage.store(false, std::memory_order_release); // consumed
 

@@ -70,14 +70,14 @@ public:
         return int(std::floor(cy + (std::round(as * e) - std::round(-de * e)) * .5f + .25f));
     }
     // medio: el glifo se dibuja medio píxel a la derecha (reparte mejor el espacio)
-    static const Glifo& glifo(Letra l, int px, uint32_t cp, bool medio) {
+    static const Glifo& glifo(Letra l, int px, uint32_t cp, bool medio, bool fino = false) {
         auto& self = get();
-        const uint64_t k = uint64_t(l) << 40 | uint64_t(px) << 32 | uint64_t(cp) << 1 | uint64_t(medio);
+        const uint64_t k = uint64_t(fino) << 48 | uint64_t(l) << 40 | uint64_t(px) << 32 | uint64_t(cp) << 1 | uint64_t(medio);
         const auto it = self.m_c.find(k);
         if (it != self.m_c.end()) return it->second;
         if (self.m_c.size() > 500) self.m_c.clear();
         Glifo g;
-        const float e = escala(l, px);
+        const float e = escala(l, px) * (fino ? 1.5f : 1.f);
         if (uint8_t* b = stbtt_GetCodepointBitmapSubpixel(&self.m_f[int(l)], e, e, medio ? .5f : 0.f, 0.f, int(cp), &g.w, &g.h, &g.x, &g.y)) {
             g.bmp.assign(b, b + g.w * g.h);
             stbtt_FreeBitmap(b, nullptr);
@@ -112,7 +112,10 @@ struct Boton { char tecla; std::string texto; int x0 = 0, x1 = 0; };   // x0..x1
  *   void pixel(int x, int y, Tono c, int a)                      a: 0-15
  *   void recorta(int y0, int y1, int x0, int x1), void suelta()  solo pinta ahí dentro
  *   int  otro(uint32_t cp, int px, int x, int base, Tono c, bool pinta)
- *        una letra que las nuestras no tienen (chino, iconos...); devuelve su ancho        */
+ *        una letra que las nuestras no tienen (chino, iconos...); devuelve su ancho
+ *   bool fino()              si dibuja a 1,5 veces el tamaño (Switch 2)
+ *   int  fx(int), fy(int)    esa posición en píxeles de verdad
+ *   auto real()              mientras vive, rect y pixel reciben píxeles de verdad         */
 template <class L> class Dibujo {
 public:
     Dibujo(L& l, const Paleta& p) : l(l), p(p) {}
@@ -159,6 +162,12 @@ public:
     // ---- Formas ------------------------------------------------------------------------
     void redondo(int x, int y, int w, int h, int r, Tono c) {
         if (w <= 0 || h <= 0) return;
+        const bool fino = l.fino();
+        if (fino) {
+            const int x1 = l.fx(x + w), y1 = l.fy(y + h);
+            x = l.fx(x); y = l.fy(y); w = x1 - x; h = y1 - y; r = (r * 3 + 1) / 2;
+        }
+        [[maybe_unused]] const auto real = l.real();
         r = std::min({r, w / 2, h / 2});
         if (h > 2 * r) l.rect(x, y + r, w, h - 2 * r, c);
         for (int f = 0; f < r; ++f) {
@@ -176,46 +185,62 @@ public:
             }
         }
     }
-    void estrella(int x, int cy, Tono c) {                    // favorito: 16 x 16
-        static const auto m = [] {
-            std::array<uint8_t, 256> r{};
-            float px[10], py[10];
+    // Una figura de 16 x 16 (24 x 24 con el dibujo fino); dentro(u, v) dice si ese punto es suyo
+    template <int N, class F> static std::array<uint8_t, N * N> figura(F dentro) {
+        std::array<uint8_t, N * N> r{};
+        for (int k = 0; k < N * N; ++k) {
+            int n = 0;
+            for (int s = 0; s < 16; ++s) n += dentro(((k % N) + ((s & 3) + .5f) * .25f) * 16 / N, ((k / N) + ((s >> 2) + .5f) * .25f) * 16 / N);
+            r[k] = uint8_t((n * 15 + 8) / 16);
+        }
+        return r;
+    }
+    template <size_t T> void ponFigura(int N, int x, int cy, const std::array<uint8_t, T>& m, Tono c) {
+        const int y = l.fino() ? l.fy(cy - 8) : cy - 8;
+        if (l.fino()) x = l.fx(x);
+        [[maybe_unused]] const auto real = l.real();
+        for (int k = 0; k < int(T); ++k) if (m[k]) l.pixel(x + k % N, y + k / N, c, m[k]);
+    }
+    static bool enEstrella(float u, float v) {
+        static const auto p = [] {
+            std::array<std::array<float, 10>, 2> r{};
             for (int i = 0; i < 10; ++i) {
                 const float a = i * 3.14159265f / 5 - 3.14159265f / 2, d = i & 1 ? 3.6f : 8.f;
-                px[i] = 8 + d * std::cos(a); py[i] = 8.6f + d * std::sin(a);
-            }
-            for (int k = 0; k < 256; ++k) {
-                int n = 0;
-                for (int s = 0; s < 16; ++s) {
-                    const float u = (k & 15) + ((s & 3) + .5f) * .25f, v = (k >> 4) + ((s >> 2) + .5f) * .25f;
-                    bool dentro = false;
-                    for (int i = 0, j = 9; i < 10; j = i++)
-                        if ((py[i] > v) != (py[j] > v) && u < (px[j] - px[i]) * (v - py[i]) / (py[j] - py[i]) + px[i]) dentro = !dentro;
-                    n += dentro;
-                }
-                r[k] = uint8_t((n * 15 + 8) / 16);
+                r[0][i] = 8 + d * std::cos(a); r[1][i] = 8.6f + d * std::sin(a);
             }
             return r;
         }();
-        for (int k = 0; k < 256; ++k) if (m[k]) l.pixel(x + (k & 15), cy - 8 + (k >> 4), c, m[k]);
+        const auto& [px, py] = p;
+        bool dentro = false;
+        for (int i = 0, j = 9; i < 10; j = i++)
+            if ((py[i] > v) != (py[j] > v) && u < (px[j] - px[i]) * (v - py[i]) / (py[j] - py[i]) + px[i]) dentro = !dentro;
+        return dentro;
     }
-    void chincheta(int x, int cy, Tono c) {                   // fijado en el juego abierto: 16 x 16
-        static const auto m = [] {
-            std::array<uint8_t, 256> r{};
-            for (int k = 0; k < 256; ++k) {
-                int n = 0;
-                for (int s = 0; s < 16; ++s) {
-                    const float u = std::fabs((k & 15) + ((s & 3) + .5f) * .25f - 8), v = (k >> 4) + ((s >> 2) + .5f) * .25f;
-                    n += (v >= .5f && v < 2.8f && u < 4.6f) || (v >= 2.8f && v < 7 && u < 3) ||
-                         (v >= 7 && v < 10 && u < 3 + (v - 7) * .95f) || (v >= 10 && v < 15.6f && u < 1);
-                }
-                r[k] = uint8_t((n * 15 + 8) / 16);
-            }
-            return r;
-        }();
-        for (int k = 0; k < 256; ++k) if (m[k]) l.pixel(x + (k & 15), cy - 8 + (k >> 4), c, m[k]);
+    static bool enChincheta(float x, float v) {
+        const float u = std::fabs(x - 8);
+        return (v >= .5f && v < 2.8f && u < 4.6f) || (v >= 2.8f && v < 7 && u < 3) ||
+               (v >= 7 && v < 10 && u < 3 + (v - 7) * .95f) || (v >= 10 && v < 15.6f && u < 1);
+    }
+    void estrella(int x, int cy, Tono c) {                    // favorito
+        if (l.fino()) { static const auto m = figura<24>(enEstrella); ponFigura(24, x, cy, m, c); }
+        else          { static const auto m = figura<16>(enEstrella); ponFigura(16, x, cy, m, c); }
+    }
+    void chincheta(int x, int cy, Tono c) {                   // fijado en el juego abierto
+        if (l.fino()) { static const auto m = figura<24>(enChincheta); ponFigura(24, x, cy, m, c); }
+        else          { static const auto m = figura<16>(enChincheta); ponFigura(16, x, cy, m, c); }
     }
     void flecha(int x, int cy, char d, Tono c) {              // triángulo de 10 x 8
+        if (l.fino()) {                                       // el mismo, de 15 x 14
+            const int X = l.fx(x), Y = l.fy(cy) - 7;
+            [[maybe_unused]] const auto real = l.real();
+            for (int i = 0; i < 7; ++i) {
+                if (d == kAbajo)          l.rect(X + i, Y + i * 2, 15 - 2 * i, 2, c);
+                else if (d == kArriba)    l.rect(X + i, Y + 12 - i * 2, 15 - 2 * i, 2, c);
+                else if (d == kDerecha)   l.rect(X + 1 + i * 2, Y + i, 2, 15 - 2 * i, c);
+                else                      l.rect(X + 13 - i * 2, Y + i, 2, 15 - 2 * i, c);
+            }
+            return;
+        }
         for (int i = 0; i < 5; ++i) {
             if (d == kAbajo)          l.rect(x + i, cy - 4 + i * 2, 10 - 2 * i, 2, c);
             else if (d == kArriba)    l.rect(x + i, cy + 4 - i * 2, 10 - 2 * i, 2, c);
@@ -396,9 +421,12 @@ public:
     }
 
     void difumina() {                                        // lo que sigue por debajo del pie
-        for (int i = 0; i < 44; ++i) {
-            const int a = (i * 15 + 22) / 44;
-            if (a) for (int x = 0; x < kAncho; ++x) l.pixel(x, kPieY - 44 + i, p.fondo, a);
+        const bool fino = l.fino();
+        const int n = fino ? 66 : 44, w = fino ? kAncho * 3 / 2 : kAncho, y = fino ? l.fy(kPieY - 44) : kPieY - 44;
+        [[maybe_unused]] const auto real = l.real();
+        for (int i = 0; i < n; ++i) {
+            const int a = (i * 15 + n / 2) / n;
+            if (a) for (int x = 0; x < w; ++x) l.pixel(x, y + i, p.fondo, a);
         }
     }
 
@@ -445,9 +473,11 @@ private:
             const uint32_t sig = i < s.size() ? siguiente(s, j) : 0;
             if (pinta && cp > 32) {
                 if (Letras::tiene(t, cp)) {
-                    const int dos = int(std::floor(x * 2 + .5f));     // posición en medios píxeles
-                    const Glifo& g = Letras::glifo(t, px, cp, dos & 1);
-                    const int gx = (dos >> 1) + g.x, gy = base + g.y;
+                    const bool fino = l.fino();
+                    const int dos = int(std::floor(x * (fino ? 3 : 2) + .5f));     // posición en medios píxeles
+                    const Glifo& g = Letras::glifo(t, px, cp, dos & 1, fino);
+                    const int gx = (dos >> 1) + g.x, gy = (fino ? l.fy(base) : base) + g.y;
+                    [[maybe_unused]] const auto real = l.real();
                     const uint8_t* b = g.bmp.data();
                     for (int yy = 0; yy < g.h; ++yy) for (int xx = 0; xx < g.w; ++xx, ++b)
                         if (const int a = cobertura(*b)) l.pixel(gx + xx, gy + yy, c, a);

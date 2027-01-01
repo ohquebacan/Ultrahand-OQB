@@ -57,6 +57,9 @@ inline std::string traduce(const std::string& s) {
 
 // El modelo de la consola, como lo conoce la gente
 inline const char* modelo() {
+#ifdef __SWITCH2__
+    return "Switch 2";
+#endif
     SetSysProductModel m = SetSysProductModel_Invalid;
     setsysGetProductModel(&m);
     switch (m) {
@@ -118,9 +121,35 @@ public:
     Lienzo(const Lienzo&) = delete;
     Lienzo& operator=(const Lienzo&) = delete;
 
-    void rect(int x, int y, int w, int h, Tono c) { if (m_limite && y < kAlto && y + h > 0) r->drawRect(x, y, w, h, tsl::Color(c.r, c.g, c.b, m_limite)); }
+    // Switch 2 dibuja a 1,5 veces el tamaño (672 x 1080) y las medidas siguen siendo las de 448 x 720.
+    // fino(): si es así; fx, fy: esa posición en píxeles de verdad; mientras vive real(), rect y
+    // pixel reciben píxeles de verdad, para que letras y curvas no salgan estiradas.
+#if TSL_HIDPI
+    using R = tsl::gfx::Renderer;
+    static bool fino() { return R::scaleNow(); }
+    static int fx(int x) { return R::hpx(x); }
+    static int fy(int y) { return R::hpy(y); }
+    struct Real {
+        const bool si = fino();
+        Real() { if (si) ++R::s_physDepth; }
+        ~Real() { if (si) --R::s_physDepth; }
+        Real(const Real&) = delete;
+        Real& operator=(const Real&) = delete;
+    };
+    static Real real() { return Real(); }
+    static int ancho() { return R::s_physDepth ? int(R::s_physW) : kAncho; }
+    static int alto()  { return R::s_physDepth ? int(R::s_physH) : kAlto; }
+#else
+    static constexpr bool fino() { return false; }
+    static constexpr int fx(int x) { return x; }
+    static constexpr int fy(int y) { return y; }
+    static constexpr int real() { return 0; }
+    static constexpr int ancho() { return kAncho; }
+    static constexpr int alto()  { return kAlto; }
+#endif
+    void rect(int x, int y, int w, int h, Tono c) { if (m_limite && y < alto() && y + h > 0) r->drawRect(x, y, w, h, tsl::Color(c.r, c.g, c.b, m_limite)); }
     void pixel(int x, int y, Tono c, int a) {
-        if (x < 0 || x >= kAncho || y < 0 || y >= kAlto) return;
+        if (x < 0 || x >= ancho() || y < 0 || y >= alto()) return;
         if (m_limite < 15) a = a * m_limite / 15;
         if (a > 0) r->setPixelBlendDst(x, y, tsl::Color(c.r, c.g, c.b, a));
     }
@@ -130,7 +159,10 @@ public:
         if (pinta && m_limite) {
             const bool borde = tsl::gfx::Renderer::s_textBorder;
             tsl::gfx::Renderer::s_textBorder = false;
-            r->renderGlyph(g.get(), x, base, tsl::Color(c.r, c.g, c.b, m_limite));
+            if (fino()) {
+                if (const auto G = tsl::gfx::FontManager::getOrCreateGlyph(cp, false, tsl::gfx::Renderer::toPixels(px)))
+                    r->renderGlyph(G.get(), fx(x), fy(base), tsl::Color(c.r, c.g, c.b, m_limite));
+            } else r->renderGlyph(g.get(), x, base, tsl::Color(c.r, c.g, c.b, m_limite));
             tsl::gfx::Renderer::s_textBorder = borde;
         }
         return int(g->xAdvance * g->currFontSize);
@@ -162,6 +194,10 @@ inline float anchoTexto(const std::string& s, int px) {
         void pixel(int, int, Tono, int) {}
         void recorta(int, int, int, int) {}
         void suelta() {}
+        static constexpr bool fino() { return false; }
+        static constexpr int fx(int x) { return x; }
+        static constexpr int fy(int y) { return y; }
+        static constexpr int real() { return 0; }
         int otro(uint32_t cp, int px, int, int, Tono, bool) {
             const auto g = tsl::gfx::FontManager::getOrCreateGlyph(cp, false, px);
             return g ? int(g->xAdvance * g->currFontSize) : 0;
